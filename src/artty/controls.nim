@@ -3,34 +3,44 @@ import pixie, silky
 import editor
 
 const
-  Paper* = rgbx(250, 249, 245, 255)
-  Ink* = rgbx(33, 47, 43, 255)
-  Muted* = rgbx(90, 102, 94, 255)
-  Edge* = rgbx(209, 212, 202, 255)
-  Wash* = rgbx(234, 237, 228, 255)
-  Forest* = rgbx(44, 83, 66, 255)
-  Mint* = rgbx(225, 236, 218, 255)
-  Stage* = rgbx(228, 228, 220, 255)
-  Orange* = rgbx(207, 92, 55, 255)
+  Paper* = rgbx(32, 36, 45, 255)
+  Ink* = rgbx(231, 235, 241, 255)
+  Muted* = rgbx(169, 179, 195, 255)
+  Edge* = rgbx(61, 68, 80, 255)
+  Wash* = rgbx(48, 55, 66, 255)
+  Forest* = rgbx(146, 220, 193, 255)
+  Mint* = rgbx(51, 77, 72, 255)
+  Stage* = rgbx(23, 26, 32, 255)
+  Orange* = rgbx(253, 164, 114, 255)
   Palette* = ["#2A3A37", "#000000", "#A2B29C", "#D2DFC0", "#FFFFFF",
     "#A74932", "#D96A46", "#E7A960", "#EBCD75", "#EAC2AD",
     "#373B59", "#4B788C", "#85ABB0", "#AE8B9D", "#CFC4D5"]
-  Rail* = 210'f
-  Header* = 60'f
-  Bar* = 49'f
-  Footer* = 31'f
+  Header* = 30'f
+  Bar* = 40'f
+  Footer* = 26'f
+
+proc barHeight*(width: float32): float32 =
+  if width < 582: Bar * 2 else: Bar
+
+proc swatchRect*(origin: Vec2, index: int, scale: float32): Rect =
+  ## Lay out the palette in device pixels so fractional DPI keeps a 1 px gutter.
+  let
+    cell = floor(vec2(20, 15) * scale + vec2(0.5))
+    grid = floor(origin * scale + vec2(0.5))
+    pos = grid + vec2((index mod 8).float32, (index div 8).float32) * (cell + vec2(1))
+  rect(pos / scale, cell / scale)
 
 proc assets*(): AtlasSources =
   result = newAtlasSources(1024, 2)
   const fontBytes = staticRead("../../data/Rubik-Regular.ttf")
   let font = parseTtf(fontBytes)
-  for (name, size) in [("Default",14), ("Small",12), ("Title",18), ("Brand",27)]:
+  for (name, size) in [("Default",14), ("Small",12), ("Title",18)]:
     result.addFont(font, name, size.float32, dynamic = true)
   let round = "<svg viewBox='0 0 18 18'><rect width='18' height='18' rx='5' fill='white'/></svg>"
   result.addSvg("round.9patch", round)
-  result.addSvg("textbox.9patch", round)
+  result.addSvg("textbox.9patch", "<svg viewBox='0 0 18 18'><rect width='18' height='18' fill='#343c47'/></svg>")
   const mark = staticRead("../../data/mark.svg")
-  result.addSvg("mark", mark)
+  result.addSvg("mark", mark, vec2(19))
   const paths = [
     "M8 16L16 5Q18 2 20 4Q22 6 19 9L10 18Z M8 16Q4 15 4 19Q4 21 2 21Q8 24 10 18",
     "M5 19L19 5 M3 18L6 21L8 18L5 16Z M16 5L19 2L22 5L19 8Z",
@@ -38,8 +48,20 @@ proc assets*(): AtlasSources =
     "M5 14H19L21 18H3Z M5 21H19 M9 13Q11 10 9 7C6 1 18 1 15 7Q13 10 15 13",
     "M4 18Q9 13 12 6Q14 2 16 4Q17 5 15 9L13 13L17 8Q19 6 20 8L17 14Q14 20 9 21 M3 14L6 11 M2 10L5 7",
     "M3 8V3H8 M11 3H15 M18 3H21V8 M21 11V15 M21 18V21H16 M13 21H9 M6 21H3V16 M3 13V11"]
+  proc glyph(d: string): string =
+    "<svg viewBox='0 0 24 24'><path fill='none' stroke='white' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round' d='" & d & "'/></svg>"
   for tool in Tool:
-    result.addSvg($tool, "<svg viewBox='0 0 24 24'><path fill='none' stroke='white' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round' d='" & paths[tool.ord] & "'/></svg>")
+    result.addSvg($tool, glyph(paths[tool.ord]), vec2(18))
+  for (name, path) in [
+    ("save", "M4 3H17L21 7V21H3V3Z M7 3V10H16V3 M7 21V14H17V21"),
+    ("undo", "M8 4L3 9L8 14 M4 9H14C23 9 23 20 14 20H10"),
+    ("redo", "M16 4L21 9L16 14 M20 9H10C1 9 1 20 10 20H14"),
+    ("canvas", "M3 10V3H10 M14 3H21V10 M21 14V21H14 M10 21H3V14 M8 16L16 8 M11 8H16V13"),
+    ("crop", "M6 2V17H22 M2 6H17V22"),
+    ("hand", "M7 12V6Q7 3 10 5V11V4Q11 1 13 4V11V5Q14 2 16 5V12V7Q18 5 19 8V14Q19 21 14 22H11Q8 22 6 19L2 13Q1 10 4 11L7 14Z"),
+    ("fit", "M3 9V3H9 M15 3H21V9 M21 15V21H15 M9 21H3V15 M8 8H16V16H8Z")
+  ]:
+    result.addSvg(name, glyph(path), vec2(16))
 
 proc fill(sk: Silky, r: Rect, c: ColorRGBX) = sk.drawRect(r.xy, r.wh, c)
 proc brushRing*(sk: Silky, center: Vec2, radius: float32) =
@@ -102,10 +124,8 @@ proc toolTile*(sk: Silky, r: Rect, tool, selected: Tool, active: bool,
     chosen = highlight and selected == tool
     color = if chosen: Forest else: Ink
   if hover: sk.cursor = Cursor(kind: PointerCursor)
-  sk.box(r, if chosen: Forest elif hover: Muted else: Edge)
-  sk.box(rect(r.x+1,r.y+1,r.w-2,r.h-2),
-    if chosen: Mint elif hover: Wash else: Paper)
-  sk.drawImage($tool, r.xy + vec2(9,6), color)
-  sk.label(rect(r.x+4,r.y+27,r.w-8,24), Names[tool], color, "Small", CenterAlign)
-  sk.label(rect(r.x+r.w-22,r.y+4,16,18), Shortcuts[tool], Muted, "Small", CenterAlign)
+  if chosen or hover:
+    sk.fill(r, if chosen: Mint else: Wash)
+  sk.drawImage($tool, floor(r.xy + (r.wh - vec2(18))/2), color)
+  if chosen: sk.fill(rect(r.x+4,r.y+r.h-2,r.w-8,2), Forest)
   hover and sk.buttonPressed[MouseLeft]

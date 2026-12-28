@@ -4,7 +4,9 @@ import painting, editor, controls, capture
 when defined(windows): import winicons
 
 type
-  Command = enum None, NewFile, OpenFile, Save, SaveAs, Quit
+  Command = enum None, NewFile, OpenFile, Save, SaveAs, Quit, UndoEdit, RedoEdit,
+    SelectAll, ResizeCanvas, CropSelection, ToggleHand, ZoomIn, ZoomOut, FitView
+  AppMenu = enum NoMenu, FileMenu, EditMenu, ImageMenu, ViewMenu
   Panel = enum Closed, CanvasSize, NewCanvasSize, InkColor, DiscardChanges, Error
   Studio = ref object
     e: Editor
@@ -20,7 +22,10 @@ type
     dimensions: IVec2
     fields: array[2,string]
     message, dropped: string
-    sidebarScroll: float32
+    menu: AppMenu
+    menuIndex: int
+    armed: Command
+    hint: string
 
 proc dirtyTitle(e: Editor): string =
   (if e.dirty: "• " else: "") & e.name
@@ -49,6 +54,10 @@ proc showSize(s: Studio, kind: Panel) =
   s.message = ""
   s.panel = kind
 
+proc frameCanvas(s: Studio, r: Area) =
+  s.e.setFrame(r)
+  s.resetView()
+
 proc dispatch(s: Studio, cmd: Command, confirmed = false) =
   let e = s.e
   if cmd in {NewFile, OpenFile, Quit} and e.dirty and not confirmed:
@@ -58,6 +67,18 @@ proc dispatch(s: Studio, cmd: Command, confirmed = false) =
   try:
     case cmd
     of None: discard
+    of UndoEdit: e.undo()
+    of RedoEdit: e.redo()
+    of ResizeCanvas: s.showSize(CanvasSize)
+    of CropSelection:
+      if e.tool == Select and e.selection.w > 0: s.frameCanvas(e.selection)
+    of SelectAll:
+      s.chooseTool(Select)
+      e.selection = area(0, 0, e.image.width, e.image.height)
+    of ToggleHand: s.hand = not s.hand
+    of ZoomIn: s.zoomAt(ZoomStep, vec2(0))
+    of ZoomOut: s.zoomAt(1 / ZoomStep, vec2(0))
+    of FitView: s.resetView()
     of Quit: s.done = true
     of NewFile: s.showSize(NewCanvasSize)
     of OpenFile:
@@ -87,10 +108,6 @@ proc dispatch(s: Studio, cmd: Command, confirmed = false) =
   except CatchableError as ex:
     s.message = ex.msg
     s.panel = Error
-
-proc frameCanvas(s: Studio, r: Area) =
-  s.e.setFrame(r)
-  s.resetView()
 
 proc hotkeys(s: Studio) =
   let w = s.window
@@ -124,92 +141,209 @@ proc hotkeys(s: Studio) =
     if w.buttonPressed[KeyEnter] and e.tool == Select and e.selection.w > 0:
       s.frameCanvas(e.selection)
 
-proc header(s: Studio, active: bool) =
+const
+  MenuNames: array[AppMenu, string] = ["", "File", "Edit", "Image", "View"]
+  MenuItems: array[AppMenu, seq[Command]] = [
+    @[], @[NewFile, OpenFile, Save, SaveAs, Quit], @[UndoEdit, RedoEdit, SelectAll],
+    @[ResizeCanvas, CropSelection], @[ToggleHand, ZoomIn, ZoomOut, FitView]]
+  ModKey = when defined(macosx): "Cmd+" else: "Ctrl+"
+  Titles: array[Command, string] = ["", "New…", "Open…", "Save", "Save As…", "Quit",
+    "Undo", "Redo", "Select All", "Canvas Size…", "Crop Selection", "Pan",
+    "Zoom In", "Zoom Out", "Fit Canvas"]
+  Keys: array[Command, string] = ["", ModKey & "N", ModKey & "O", ModKey & "S",
+    ModKey & "Shift+S", "", ModKey & "Z", ModKey & "Shift+Z", ModKey & "A",
+    "", "Enter", "H", "+", "−", "0"]
+
+proc available(s: Studio, command: Command): bool =
+  case command
+  of UndoEdit: s.e.canUndo
+  of RedoEdit: s.e.canRedo
+  of CropSelection: s.e.tool == Select and s.e.selection.w > 0
+  of ZoomIn: s.zoom < MaxZoom
+  of ZoomOut: s.zoom > MinZoom
+  else: true
+
+proc caption(command: Command): string =
+  if Keys[command].len > 0: Titles[command] & " (" & Keys[command] & ")"
+  else: Titles[command]
+
+proc icon(s: Studio, r: Rect, name: string, command: Command, active: bool) =
   let
     sk = s.sk
-    w = sk.size.x
-  sk.drawRect(vec2(0), vec2(w, Header), Paper)
-  sk.drawImage("mark", vec2(17, 13))
-  sk.label(rect(58,0,104,Header), "Artty", Ink, "Brand")
-  sk.drawRect(vec2(147,17), vec2(1,26), Edge)
-  sk.label(rect(168,0,max(0'f,w-470),Header), dirtyTitle(s.e))
-  if sk.button(rect(w-281,13,53,34), "New", Quiet, active=active): s.command = NewFile
-  if sk.button(rect(w-224,13,57,34), "Open", Quiet, active=active): s.command = OpenFile
-  if sk.button(rect(w-161,13,76,34), "Save as", Bordered, active=active): s.command = SaveAs
-  if sk.button(rect(w-77,13,61,34), "Save", Primary, active=active): s.command = Save
-  sk.drawRect(vec2(0,Header-1), vec2(w,1), Edge)
+    hover = active and sk.mousePos.overlaps(r)
+    enabled = s.available(command)
+    selected = command == ToggleHand and s.hand
+  if hover:
+    s.hint = caption(command)
+    if enabled: sk.cursor = Cursor(kind: PointerCursor)
+  if selected or (hover and enabled):
+    sk.drawRect(r.xy, r.wh, if selected: Mint else: Wash)
+  sk.drawImage(name, floor(r.xy + (r.wh - vec2(16))/2),
+    if not enabled: Edge elif selected: Forest else: Ink)
+  if hover and enabled and sk.buttonPressed[MouseLeft]: s.command = command
 
-proc sidebar(s: Studio, active: bool) =
+proc openMenu(s: Studio, menu: AppMenu) =
+  s.menu = menu
+  s.menuIndex = -1
+  s.armed = None
+
+proc stepItem(s: Studio, delta: int) =
+  let items = MenuItems[s.menu]
+  if s.menuIndex < 0 and delta < 0: s.menuIndex = 0
+  for i in 0..<items.len:
+    s.menuIndex = (s.menuIndex + items.len + delta) mod items.len
+    if s.available(items[s.menuIndex]): return
+  s.menuIndex = -1
+
+proc menuBar(s: Studio, active: bool): bool =
+  ## Consume the dismissing click as well as clicks on the open menu.
+  let
+    sk = s.sk
+    w = s.window
+    pressed = sk.buttonPressed[MouseLeft]
+    released = sk.buttonReleased[MouseLeft]
+    width = sk.size.x
+  result = s.menu != NoMenu
+  sk.drawRect(vec2(0), vec2(width, Header), Paper)
+  sk.drawImage("mark", vec2(6, 5))
+  if not active:
+    s.openMenu(NoMenu)
+  elif w.buttonDown[KeyLeftAlt] or w.buttonDown[KeyRightAlt]:
+    for i, key in [KeyF, KeyE, KeyI, KeyV]:
+      if w.buttonPressed[key]: s.openMenu(AppMenu(i+1))
+  if s.menu != NoMenu:
+    result = true
+    if w.buttonPressed[KeyEscape]: s.openMenu(NoMenu)
+    elif w.buttonPressed[KeyLeft] or w.buttonPressed[KeyRight]:
+      let delta = if w.buttonPressed[KeyRight]: 1 else: 3
+      s.openMenu(AppMenu(1 + (s.menu.ord - 1 + delta) mod 4))
+      s.stepItem(1)
+    elif w.buttonPressed[KeyDown]: s.stepItem(1)
+    elif w.buttonPressed[KeyUp]: s.stepItem(-1)
+    elif w.buttonPressed[KeyEnter] and s.menuIndex >= 0:
+      s.command = MenuItems[s.menu][s.menuIndex]
+      s.openMenu(NoMenu)
+
+  var x = 30'f
+  var popupX = x
+  var onRoot = false
+  for menu in FileMenu..ViewMenu:
+    let
+      title = MenuNames[menu]
+      box = rect(x, 1, ceil(sk.getTextSize("Default",title).x)+16, Header-2)
+      hover = active and sk.mousePos.overlaps(box)
+    if hover:
+      onRoot = true
+      if pressed:
+        s.openMenu(if s.menu == menu: NoMenu else: menu)
+        result = true
+      elif s.menu != NoMenu and s.menu != menu and sk.mouseDelta != vec2(0):
+        s.openMenu(menu)
+    if s.menu == menu: popupX = x
+    if hover or s.menu == menu: sk.drawRect(box.xy,box.wh,Wash)
+    sk.label(box,title,Ink,"Default",CenterAlign)
+    x += box.w
+  if width >= x+110:
+    sk.label(rect(x+12,0,max(0'f,width-x-106),Header),dirtyTitle(s.e),Muted,"Small",RightAlign)
+    for i, item in [("undo", UndoEdit), ("redo", RedoEdit), ("save", Save)]:
+      s.icon(rect(width-85+i.float32*27,2,26,26),item[0],item[1],active and not result and s.menu == NoMenu)
+  sk.drawRect(vec2(0,Header-1),vec2(width,1),Edge)
+  if s.menu == NoMenu: return
+  result = true
+  let
+    items = MenuItems[s.menu]
+    pw = min(216'f,width)
+    pop = rect(min(popupX,width-pw), Header-1, pw, 4+26*items.len.float32)
+  sk.pushLayer(PopupsLayer)
+  sk.drawRect(pop.xy,pop.wh,Wash)
+  sk.outline(pop,Edge)
+  for i, cmd in items:
+    let
+      r = rect(pop.x+2,pop.y+2+26*i.float32,pw-4,26)
+      enabled = s.available(cmd)
+      hover = sk.mousePos.overlaps(r)
+    if hover and (sk.mouseDelta != vec2(0) or pressed):
+      s.menuIndex = if enabled: i else: -1
+    if i == s.menuIndex and enabled: sk.drawRect(r.xy,r.wh,Edge)
+    sk.label(rect(r.x+8,r.y,r.w-16,r.h),Titles[cmd],if enabled: Ink else: Muted)
+    sk.label(rect(r.x,r.y,r.w-9,r.h),Keys[cmd],Muted,"Small",RightAlign)
+    if hover and enabled:
+      if pressed: s.armed = cmd
+      if released and s.armed == cmd:
+        s.command = cmd
+        s.openMenu(NoMenu)
+  sk.popLayer()
+  if released: s.armed = None
+  if pressed and not onRoot and not sk.mousePos.overlaps(pop): s.openMenu(NoMenu)
+
+proc toolbar(s: Studio, active: bool) =
   let
     sk = s.sk
     e = s.e
-    h = sk.size.y - Footer - Header
-    panel = rect(0, Header, Rail, max(1'f,h))
-    inside = sk.mousePos.overlaps(panel)
-    enabled = active and inside
-  if enabled and s.window.scrollDelta.y != 0:
-    s.sidebarScroll -= s.window.scrollDelta.y * 28
-  s.sidebarScroll = clamp(s.sidebarScroll, 0'f, max(0'f, 504 - h))
-  let y = Header - s.sidebarScroll
-  sk.pushClipRect(panel)
-  sk.drawRect(panel.xy, panel.wh, Paper)
-  sk.label(rect(18,y+9,170,32), "Tools", Ink, "Title")
+    width = sk.size.x
+    height = barHeight(width)
+  sk.drawRect(vec2(0,Header),vec2(width,height),Paper)
+  sk.drawRect(vec2(0,Header+height-1),vec2(width,1),Edge)
   for tool in Tool:
-    let r = rect(16'f+(tool.ord mod 2).float32*91, y+45+(tool.ord div 2).float32*59, 85,53)
-    if sk.toolTile(r, tool, e.tool, enabled, not s.hand): s.chooseTool(tool)
-  sk.drawRect(vec2(16,y+232), vec2(Rail-32,1), Edge)
-  sk.label(rect(17,y+241,105,31), "Brush size")
-  sk.label(rect(118,y+241,75,31), $e.diameter & " px", Muted,"Small",RightAlign)
+    let r = rect(5+tool.ord.float32*29,Header+5,28,29)
+    if active and sk.mousePos.overlaps(r):
+      s.hint = Names[tool] & " (" & Shortcuts[tool] & ")"
+    if sk.toolTile(r,tool,e.tool,active,not s.hand): s.chooseTool(tool)
+  sk.drawRect(vec2(185,Header+7),vec2(1,25),Edge)
   let
-    track = rect(21,y+281,Rail-42,4)
+    compact = height > Bar
+    sliderWidth = clamp(width-255, 16'f, 65'f)
+    track = rect(195,Header+20,sliderWidth,2)
+    scrub = rect(190,Header+4,sliderWidth+10,32)
     k = sqrt((e.diameter-1).float32 / (MaxBrush-1).float32)
-    scrub = rect(15,y+271,Rail-30,25)
-  sk.box(track, Edge)
-  sk.drawRect(track.xy, vec2(k*track.w,track.h), Forest)
-  sk.box(rect(track.x+k*track.w-6,track.y-5,12,14), Forest)
-  if enabled and sk.mousePos.overlaps(scrub):
+  sk.drawRect(track.xy,track.wh,Edge)
+  sk.drawRect(track.xy,vec2(k*track.w,2),Forest)
+  sk.drawRect(vec2(track.x+k*track.w-2,track.y-5),vec2(5,12),Ink)
+  sk.label(rect(track.x+track.w+7,Header,46,Bar),$e.diameter & " px",Muted,"Small")
+  if active and sk.mousePos.overlaps(scrub):
+    s.hint = "Brush size  ([ / ])"
     sk.cursor = Cursor(kind: ResizeLeftRightCursor)
     if sk.buttonPressed[MouseLeft]: s.sizing = true
   if s.sizing:
     let t = clamp((sk.mousePos.x-track.x)/track.w,0'f,1'f)
     e.diameter = 1 + round(t*t*(MaxBrush-1).float32).int
     if not sk.buttonDown[MouseLeft]: s.sizing = false
-  sk.drawRect(vec2(16,y+308), vec2(Rail-32,1), Edge)
-  sk.label(rect(17,y+316,120,34), "Color",Ink,"Title")
-  let hex = e.ink.color.toHtmlHex
-  if sk.button(rect(17,y+356,175,32),hex,active=enabled):
-    s.fields[0] = hex
-    s.panel = InkColor
-    s.message = ""
-  sk.box(rect(23,y+362,21,20),e.ink)
-  for i, value in Palette:
-    let r = rect(17'f+(i mod 5).float32*36, y+400+(i div 5).float32*31,31,26)
-    if value == hex:
-      sk.box(r, Ink)
-      sk.box(rect(r.x+2,r.y+2,r.w-4,r.h-4),Paper)
-    sk.box(rect(r.x+4,r.y+4,r.w-8,r.h-8),parseHtmlHex(value).rgbx)
-    if enabled and sk.mousePos.overlaps(r):
-      sk.cursor = Cursor(kind: PointerCursor)
-      if sk.buttonPressed[MouseLeft]: e.ink = parseHtmlHex(value).rgbx
-  sk.popClipRect()
-  sk.drawRect(vec2(Rail-1,Header), vec2(1,h), Edge)
 
-proc toolbar(s: Studio, active: bool) =
   let
-    sk = s.sk
-    e = s.e
-    x = Rail + 12
-    y = Header + 9
-  sk.drawRect(vec2(Rail,Header), vec2(sk.size.x-Rail,Bar), Paper)
-  if sk.button(rect(x,y,55,30),"Undo",Quiet,e.canUndo,active): e.undo()
-  if sk.button(rect(x+56,y,55,30),"Redo",Quiet,e.canRedo,active): e.redo()
-  sk.drawRect(vec2(x+119,y+5),vec2(1,20),Edge)
-  if sk.button(rect(x+129,y,97,30),"Canvas size",Quiet,active=active):
-    s.showSize(CanvasSize)
-  if sk.button(rect(x+227,y,114,30),"Crop selection",Quiet,
-      e.tool == Select and e.selection.w > 0,active):
-    s.frameCanvas(e.selection)
-  sk.drawRect(vec2(Rail,Header+Bar-1),vec2(sk.size.x-Rail,1),Edge)
+    x = if compact: 6'f else: 324'f
+    y = if compact: Header+Bar else: Header
+    chip = rect(x,y+5,76,30)
+    hex = e.ink.color.toHtmlHex
+    origin = vec2(x+82,y+4)
+  if not compact: sk.drawRect(vec2(x-8,y+7),vec2(1,25),Edge)
+  let hoverChip = active and sk.mousePos.overlaps(chip)
+  if hoverChip:
+    sk.drawRect(chip.xy,chip.wh,Wash)
+    sk.cursor = Cursor(kind: PointerCursor)
+    s.hint = "Edit foreground color"
+    if sk.buttonPressed[MouseLeft]:
+      s.fields[0] = hex
+      s.panel = InkColor
+      s.message = ""
+  sk.drawRect(chip.xy+vec2(2,7),vec2(16),e.ink)
+  sk.outline(rect(chip.xy+vec2(1,6),vec2(18)),Muted)
+  sk.label(rect(x+23,y,53,Bar),hex,Ink,"Small")
+  for i, value in Palette:
+    let
+      r = swatchRect(origin,i,sk.uiScale)
+      color = parseHtmlHex(value).rgbx
+    sk.drawRect(r.xy,r.wh,color)
+    if hex == value:
+      let markColor = if color.r.int+color.g.int+color.b.int > 410: Stage else: White
+      sk.drawRect(r.xy+vec2(3,3),vec2(4),markColor)
+    if active and sk.mousePos.overlaps(r):
+      s.hint = value
+      sk.cursor = Cursor(kind: PointerCursor)
+      if sk.buttonPressed[MouseLeft]: e.ink = color
+  if not compact and width >= 672:
+    sk.drawRect(vec2(x+259,y+7),vec2(1,25),Edge)
+    s.icon(rect(x+266,y+5,29,29),"canvas",ResizeCanvas,active)
+    s.icon(rect(x+296,y+5,29,29),"crop",CropSelection,active)
 
 proc upload(s: Studio) =
   let img = s.e.image
@@ -221,24 +355,23 @@ proc upload(s: Studio) =
   s.sk.uploadTextureRows(s.texture,img,0,img.height)
   s.e.refresh = false
 
-const NavWidth = 220'f
+const NavWidth = 165'f
 
 proc navigation(s: Studio, fit: float32, active: bool) =
   let
     sk = s.sk
     w = s.window
     x = sk.size.x - NavWidth
-    y = sk.size.y - Footer + 3
-    h = Footer - 6
-  if sk.button(rect(x, y, 49, h), "Pan", if s.hand: Primary else: Bordered, active = active):
-    s.hand = not s.hand
+    y = sk.size.y - Footer + 1
+    h = Footer - 2
+  s.icon(rect(x,y,26,h),"hand",ToggleHand,active)
   let
-    minus = sk.button(rect(x+56, y, 28, h), "−", Bordered, s.zoom > MinZoom, active)
-    percent = sk.button(rect(x+85, y, 56, h), $round(fit*s.zoom*100).int & "%", Quiet, active = active)
-    plus = sk.button(rect(x+142, y, 28, h), "+", Bordered, s.zoom < MaxZoom, active)
-    reset = sk.button(rect(x+173, y, 40, h), "Fit", Quiet, active = active)
+    minus = sk.button(rect(x+29, y, 23, h), "−", Quiet, s.zoom > MinZoom, active)
+    percent = sk.button(rect(x+52, y, 53, h), $round(fit*s.zoom*100).int & "%", Quiet, active = active)
+    plus = sk.button(rect(x+106, y, 23, h), "+", Quiet, s.zoom < MaxZoom, active)
+  s.icon(rect(x+132,y,26,h),"fit",FitView,active)
   if not active: return
-  if reset or percent or w.buttonPressed[Key0] or w.buttonPressed[Numpad0]: s.resetView()
+  if percent or w.buttonPressed[Key0] or w.buttonPressed[Numpad0]: s.resetView()
   elif plus or w.buttonPressed[KeyEqual] or w.buttonPressed[NumpadAdd]: s.zoomAt(ZoomStep, vec2(0))
   elif minus or w.buttonPressed[KeyMinus] or w.buttonPressed[NumpadSubtract]: s.zoomAt(1/ZoomStep, vec2(0))
 
@@ -247,11 +380,11 @@ proc board(s: Studio, active: bool) =
     sk = s.sk
     w = s.window
     e = s.e
-    board = rect(Rail, Header+Bar, max(1'f,sk.size.x-Rail),
-      max(1'f,sk.size.y-Header-Bar-Footer))
+    topEdge = Header + barHeight(sk.size.x)
+    board = rect(0, topEdge, max(1'f,sk.size.x), max(1'f,sk.size.y-topEdge-Footer))
     inside = sk.mousePos.overlaps(board)
     pixels = vec2(e.image.width.float32,e.image.height.float32)
-    fit = max(0.001'f,min((board.w-48)/pixels.x,(board.h-48)/pixels.y))
+    fit = max(0.001'f,min((board.w-20)/pixels.x,(board.h-20)/pixels.y))
     foot = sk.size.y - Footer
     handDrag = s.hand or w.buttonDown[KeySpace]
   sk.drawRect(vec2(0,foot),vec2(sk.size.x,Footer),Paper)
@@ -299,7 +432,7 @@ proc board(s: Studio, active: bool) =
         e.finish()
   sk.pushClipRect(board)
   sk.drawRect(board.xy,board.wh,Stage)
-  sk.drawRect(origin+vec2(2,4),size+vec2(1),rgbx(201,204,193,255))
+  sk.drawRect(origin+vec2(2,3),size+vec2(1),rgbx(14,16,20,255))
   sk.drawRect(origin-vec2(1),size+vec2(2),Edge)
   sk.drawRect(origin,size,White)
   let cell = 14'f
@@ -310,7 +443,7 @@ proc board(s: Studio, active: bool) =
   sk.pushClipRect(sheet)
   for y in top..<bottom:
     for x in countup(left + ((left+y) mod 2),right-1,2):
-      sk.drawRect(origin+vec2(x.float32,y.float32)*cell,vec2(cell),Wash)
+      sk.drawRect(origin+vec2(x.float32,y.float32)*cell,vec2(cell),rgbx(219,222,225,255))
   if e.refresh: s.upload()
   sk.drawTexture(s.texture,origin,size,pixels)
   sk.popClipRect()
@@ -329,13 +462,14 @@ proc board(s: Studio, active: bool) =
       not handDrag and not panning:
     sk.brushRing(sk.mousePos, e.diameter.float32 * scale / 2)
   sk.popClipRect()
-  sk.label(rect(17,foot,max(0'f,min(Rail-24, sk.size.x-NavWidth-20)),Footer), $e.image.width & " × " & $e.image.height & " px", Muted,"Small")
-  let msg = if s.hand: "Drag to pan · Scroll to zoom"
+  sk.label(rect(8,foot,max(0'f,min(109'f, sk.size.x-NavWidth-12)),Footer), $e.image.width & " × " & $e.image.height & " px", Muted,"Small")
+  let msg = if s.hint.len > 0: s.hint
+    elif s.hand: "Drag to pan · Scroll to zoom"
     elif e.notice.len > 0: e.notice
     elif e.tool == Select and e.selection.w > 0:
       $e.selection.w & " × " & $e.selection.h & " px   ·   Drag to move or pull the corner"
-    else: Directions[e.tool]
-  sk.label(rect(Rail+12,foot,max(0'f,sk.size.x-Rail-NavWidth-20),Footer),msg,Muted,"Small")
+    else: Names[e.tool] & "  ·  " & Directions[e.tool]
+  sk.label(rect(126,foot,max(0'f,sk.size.x-NavWidth-136),Footer),msg,Muted,"Small")
 
 proc closePanel(s: Studio) =
   s.panel = Closed
@@ -353,7 +487,7 @@ proc dialog(s: Studio) =
     x = floor((sk.size.x-width)/2)
     y = floor((sk.size.y-218)/2)
   sk.drawRect(vec2(0),sk.size,rgbx(17,24,19,80))
-  sk.box(rect(x+2,y+4,width,218),rgbx(93,100,89,255))
+  sk.box(rect(x-1,y-1,width+2,220),Edge)
   sk.box(rect(x,y,width,218),Paper)
   let title = case kind
     of CanvasSize: "Canvas size"
@@ -420,13 +554,12 @@ proc draw(s: Studio) =
   sk.uiScale = max(1'f,s.window.contentScale)
   sk.beginUi(s.window,s.window.size)
   sk.clearScreen(Stage)
-  s.hotkeys()
   let closed = s.panel == Closed
-  let controlsActive = closed and s.e.gesture == Idle
-  s.header(controlsActive)
-  s.sidebar(controlsActive)
-  s.toolbar(controlsActive)
-  s.board(closed and s.panel == Closed and not s.sizing)
+  s.hint = ""
+  let menuCaptured = s.menuBar(closed and s.e.gesture == Idle and not s.sizing)
+  if not menuCaptured: s.hotkeys()
+  s.toolbar(closed and not menuCaptured and s.e.gesture == Idle)
+  s.board(closed and s.panel == Closed and not menuCaptured and not s.sizing)
   if not closed: s.dialog()
   sk.endUi()
   s.window.title = dirtyTitle(s.e) & " — Artty"
@@ -460,7 +593,7 @@ proc runStudio*() =
   defer:
     if s.texture != 0: s.sk.deleteTexture(s.texture)
   s.sk.theme.textColor = Ink
-  s.sk.theme.frameFocusColor = Mint
+  s.sk.theme.frameFocusColor = rgbx(194,247,224,255)
   s.sk.theme.textboxPatch = 6
   s.sk.renderMode = OnDemandRender
   if screenshot.len > 0:
@@ -471,15 +604,21 @@ proc runStudio*() =
   w.onFileDropPaths = proc(paths: seq[string]) =
     if paths.len > 0 and s.panel == Closed:
       s.e.cancel()
+      s.openMenu(NoMenu)
       s.dropped = paths[0]
       s.command = OpenFile
       s.sk.requestFrame()
   w.onCloseRequest = proc() =
     w.closeRequested = false
     s.e.cancel()
+    s.openMenu(NoMenu)
     s.closePanel()
     s.command = Quit
     s.sk.requestFrame()
+  w.onFocusChange = proc() =
+    if not w.focused:
+      s.openMenu(NoMenu)
+      s.sk.requestFrame()
   var busy = false
   w.onFrame = proc() =
     if busy or s.done: return

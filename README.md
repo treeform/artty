@@ -19,11 +19,13 @@ On Windows, download the executable from [Releases](https://github.com/treeform/
 | Smudge · S | Drag across an edge to pull and blend its colors. |
 | Select · V | Drag a rectangle. Drag inside to move its pixels, or pull the lower-right handle to resize. Release to apply. |
 
+The top strip groups the painting tools, brush diameter, and color palette. Hover over a tool icon to see its name and shortcut in the status bar. File, Edit, Image, and View open command menus. Use the arrow keys to navigate an open menu, Enter to choose, or Escape to dismiss.
+
 Use **Crop selection** or Enter to keep only the selected rectangle. **Canvas size** changes the canvas bounds from the upper left. Expansion and moving a selection expose transparent pixels, shown as a checkerboard. Start a new canvas for a white background.
 
-Use **Pan** in the bottom bar (or press **H**) and drag the canvas. Click Pan again to return to the previous tool. With any tool, you can also hold Space and drag, or drag with the middle mouse button.
+Use the hand icon in the bottom bar (or press **H**) and drag the canvas. Click the hand again to return to the previous tool. With any tool, you can also hold Space and drag, or drag with the middle mouse button.
 
-Scroll over a detail to zoom around the pointer. The **−** and **+** buttons zoom around the center of the view, as do the minus and plus keys. Click **Fit** or press **0** to recenter the whole image.
+Scroll over a detail to zoom around the pointer. The **−** and **+** buttons zoom around the center of the view, as do the minus and plus keys. Choose **View → Fit Canvas** or press **0** to recenter the whole image.
 
 Escape cancels a gesture or clears a selection. Ctrl+Z undoes an edit and Ctrl+Shift+Z redoes it. Use Command on macOS.
 
