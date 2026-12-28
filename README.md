@@ -21,7 +21,11 @@ On Windows, download the executable from [Releases](https://github.com/treeform/
 
 Use **Crop selection** or Enter to keep only the selected rectangle. **Canvas size** changes the canvas bounds from the upper left. Expansion and moving a selection expose transparent pixels, shown as a checkerboard. Start a new canvas for a white background.
 
-Scroll over the canvas to zoom toward the pointer. Hold Space and drag to pan. Click the zoom percentage to fit the canvas again. Escape cancels a gesture or clears a selection. Ctrl+Z undoes an edit and Ctrl+Shift+Z redoes it. Use Command on macOS.
+Use **Pan** in the bottom bar (or press **H**) and drag the canvas. Click Pan again to return to the previous tool. With any tool, you can also hold Space and drag, or drag with the middle mouse button.
+
+Scroll over a detail to zoom around the pointer. The **−** and **+** buttons zoom around the center of the view, as do the minus and plus keys. Click **Fit** or press **0** to recenter the whole image.
+
+Escape cancels a gesture or clears a selection. Ctrl+Z undoes an edit and Ctrl+Shift+Z redoes it. Use Command on macOS.
 
 ## Build
 

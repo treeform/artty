@@ -12,9 +12,10 @@ type
     sk: Silky
     panel: Panel
     command, pending: Command
-    done, sizing: bool
+    done, sizing, hand: bool
     zoom: float32
-    pan: Vec2
+    pan, lastPanPoint: Vec2
+    panButton: Button
     texture: uint32
     dimensions: IVec2
     fields: array[2,string]
@@ -27,6 +28,21 @@ proc dirtyTitle(e: Editor): string =
 proc resetView(s: Studio) =
   s.zoom = 1
   s.pan = vec2(0)
+
+const
+  MinZoom = 0.25'f
+  MaxZoom = 16'f
+  ZoomStep = 1.25'f
+
+proc zoomAt(s: Studio, factor: float32, fromCenter: Vec2) =
+  ## Keep the same image point underneath the zoom anchor.
+  let previous = s.zoom
+  s.zoom = clamp(previous * factor, MinZoom, MaxZoom)
+  s.pan = fromCenter + (s.pan - fromCenter) * (s.zoom / previous)
+
+proc chooseTool(s: Studio, tool: Tool) =
+  s.hand = false
+  s.e.changeTool(tool)
 
 proc showSize(s: Studio, kind: Panel) =
   s.fields = [$s.e.image.width, $s.e.image.height]
@@ -96,12 +112,13 @@ proc hotkeys(s: Studio) =
       if shift: e.redo() else: e.undo()
     elif w.buttonPressed[KeyY]: e.redo()
     elif w.buttonPressed[KeyA]:
-      e.changeTool(Select)
+      s.chooseTool(Select)
       e.selection = area(0, 0, e.image.width, e.image.height)
   else:
+    if w.buttonPressed[KeyH]: s.hand = not s.hand
     const keys = [KeyB, KeyL, KeyI, KeyC, KeyS, KeyV]
     for tool in Tool:
-      if w.buttonPressed[keys[tool.ord]]: e.changeTool(tool)
+      if w.buttonPressed[keys[tool.ord]]: s.chooseTool(tool)
     if w.buttonPressed[KeyLeftBracket]: e.diameter = max(1, e.diameter - 1)
     if w.buttonPressed[KeyRightBracket]: e.diameter = min(MaxBrush, e.diameter + 1)
     if w.buttonPressed[KeyEnter] and e.tool == Select and e.selection.w > 0:
@@ -139,7 +156,7 @@ proc sidebar(s: Studio, active: bool) =
   sk.label(rect(18,y+9,170,32), "Tools", Ink, "Title")
   for tool in Tool:
     let r = rect(16'f+(tool.ord mod 2).float32*91, y+45+(tool.ord div 2).float32*59, 85,53)
-    if sk.toolTile(r, tool, e.tool, enabled): e.changeTool(tool)
+    if sk.toolTile(r, tool, e.tool, enabled, not s.hand): s.chooseTool(tool)
   sk.drawRect(vec2(16,y+232), vec2(Rail-32,1), Edge)
   sk.label(rect(17,y+241,105,31), "Brush size")
   sk.label(rect(118,y+241,75,31), $e.diameter & " px", Muted,"Small",RightAlign)
@@ -204,6 +221,27 @@ proc upload(s: Studio) =
   s.sk.uploadTextureRows(s.texture,img,0,img.height)
   s.e.refresh = false
 
+const NavWidth = 220'f
+
+proc navigation(s: Studio, fit: float32, active: bool) =
+  let
+    sk = s.sk
+    w = s.window
+    x = sk.size.x - NavWidth
+    y = sk.size.y - Footer + 3
+    h = Footer - 6
+  if sk.button(rect(x, y, 49, h), "Pan", if s.hand: Primary else: Bordered, active = active):
+    s.hand = not s.hand
+  let
+    minus = sk.button(rect(x+56, y, 28, h), "−", Bordered, s.zoom > MinZoom, active)
+    percent = sk.button(rect(x+85, y, 56, h), $round(fit*s.zoom*100).int & "%", Quiet, active = active)
+    plus = sk.button(rect(x+142, y, 28, h), "+", Bordered, s.zoom < MaxZoom, active)
+    reset = sk.button(rect(x+173, y, 40, h), "Fit", Quiet, active = active)
+  if not active: return
+  if reset or percent or w.buttonPressed[Key0] or w.buttonPressed[Numpad0]: s.resetView()
+  elif plus or w.buttonPressed[KeyEqual] or w.buttonPressed[NumpadAdd]: s.zoomAt(ZoomStep, vec2(0))
+  elif minus or w.buttonPressed[KeyMinus] or w.buttonPressed[NumpadSubtract]: s.zoomAt(1/ZoomStep, vec2(0))
+
 proc board(s: Studio, active: bool) =
   let
     sk = s.sk
@@ -214,14 +252,29 @@ proc board(s: Studio, active: bool) =
     inside = sk.mousePos.overlaps(board)
     pixels = vec2(e.image.width.float32,e.image.height.float32)
     fit = max(0.001'f,min((board.w-48)/pixels.x,(board.h-48)/pixels.y))
+    foot = sk.size.y - Footer
+    handDrag = s.hand or w.buttonDown[KeySpace]
+  sk.drawRect(vec2(0,foot),vec2(sk.size.x,Footer),Paper)
+  sk.drawRect(vec2(0,foot),vec2(sk.size.x,1),Edge)
   if active and inside and e.gesture == Idle and w.scrollDelta.y != 0:
-    let old = s.zoom
-    s.zoom = clamp(old * pow(1.2'f,w.scrollDelta.y),0.25'f,16'f)
-    let relative = sk.mousePos - (board.xy+board.wh/2)
-    s.pan = relative - (relative-s.pan)*(s.zoom/old)
+    s.zoomAt(pow(1.2'f, w.scrollDelta.y), sk.mousePos - (board.xy + board.wh/2))
+  s.navigation(fit, active and e.gesture == Idle)
+  if active and inside and e.gesture == Idle:
+    let middle = sk.buttonPressed[MouseMiddle]
+    if middle or (handDrag and sk.buttonPressed[MouseLeft]):
+      e.gesture = Pan
+      s.panButton = if middle: MouseMiddle else: MouseLeft
+      s.lastPanPoint = sk.mousePos
+  let panning = e.gesture == Pan
+  if panning:
+    s.pan += sk.mousePos - s.lastPanPoint
+    s.lastPanPoint = sk.mousePos
+    if sk.buttonReleased[s.panButton] or not w.buttonDown[s.panButton]:
+      e.finish()
   let scale = fit*s.zoom
   let size = pixels*scale
-  s.pan = clamp(s.pan, -(size+board.wh)/2+vec2(24), (size+board.wh)/2-vec2(24))
+  let reach = max(vec2(0), (size + board.wh)/2 - min(vec2(24), min(size, board.wh)))
+  s.pan = clamp(s.pan, -reach, reach)
   let origin = floor(board.xy+(board.wh-size)/2+s.pan)
   let sheet = rect(origin,size)
   proc selectionRect(): Rect =
@@ -234,16 +287,16 @@ proc board(s: Studio, active: bool) =
     raw = (sk.mousePos-origin)/scale
     point = clamp(raw,vec2(0.5),pixels-vec2(0.5))
   if active:
-    if inside and w.buttonDown[KeySpace]: sk.cursor = Cursor(kind: OpenHandCursor)
+    if panning: sk.cursor = Cursor(kind: ClosedHandCursor)
+    elif inside and handDrag: sk.cursor = Cursor(kind: OpenHandCursor)
     elif onSheet: sk.cursor = Cursor(kind: CrosshairCursor)
-    if inside and sk.buttonPressed[MouseLeft] and w.buttonDown[KeySpace]:
-      e.gesture = Pan
-    elif (onSheet or (inside and handle)) and sk.buttonPressed[MouseLeft]:
+    if not panning and e.gesture == Idle and
+        (onSheet or (inside and handle)) and sk.buttonPressed[MouseLeft]:
       e.down(point, w.buttonDown[KeyLeftAlt] or w.buttonDown[KeyRightAlt], handle)
-    if e.gesture == Pan: s.pan += sk.mouseDelta
-    elif e.gesture != Idle: e.drag(point)
-    if e.gesture != Idle and (sk.buttonReleased[MouseLeft] or not w.buttonDown[MouseLeft]):
-      e.finish()
+    if e.gesture notin {Idle, Pan}:
+      e.drag(point)
+      if sk.buttonReleased[MouseLeft] or not w.buttonDown[MouseLeft]:
+        e.finish()
   sk.pushClipRect(board)
   sk.drawRect(board.xy,board.wh,Stage)
   sk.drawRect(origin+vec2(2,4),size+vec2(1),rgbx(201,204,193,255))
@@ -273,20 +326,16 @@ proc board(s: Studio, active: bool) =
     sk.drawRect(pos-vec2(6,1), vec2(13,2), Orange)
     sk.drawRect(pos-vec2(1,6), vec2(2,13), Orange)
   if active and onSheet and e.tool in {Brush, Line, CloneBrush, SmudgeBrush} and
-      not w.buttonDown[KeySpace]:
+      not handDrag and not panning:
     sk.brushRing(sk.mousePos, e.diameter.float32 * scale / 2)
   sk.popClipRect()
-  let foot = sk.size.y-Footer
-  sk.drawRect(vec2(0,foot),vec2(sk.size.x,Footer),Paper)
-  sk.drawRect(vec2(0,foot),vec2(sk.size.x,1),Edge)
-  sk.label(rect(17,foot,Rail-24,Footer), $e.image.width & " × " & $e.image.height & " px", Muted,"Small")
-  let msg = if e.notice.len > 0: e.notice
+  sk.label(rect(17,foot,max(0'f,min(Rail-24, sk.size.x-NavWidth-20)),Footer), $e.image.width & " × " & $e.image.height & " px", Muted,"Small")
+  let msg = if s.hand: "Drag to pan · Scroll to zoom"
+    elif e.notice.len > 0: e.notice
     elif e.tool == Select and e.selection.w > 0:
       $e.selection.w & " × " & $e.selection.h & " px   ·   Drag to move or pull the corner"
     else: Directions[e.tool]
-  sk.label(rect(Rail+12,foot,max(0'f,sk.size.x-Rail-140),Footer),msg,Muted,"Small")
-  if sk.button(rect(sk.size.x-118,foot+2,110,Footer-4),
-      $round(scale*100).int & "%   ·   Fit",Quiet,active=active): s.resetView()
+  sk.label(rect(Rail+12,foot,max(0'f,sk.size.x-Rail-NavWidth-20),Footer),msg,Muted,"Small")
 
 proc closePanel(s: Studio) =
   s.panel = Closed

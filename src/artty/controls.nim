@@ -95,14 +95,16 @@ proc button*(sk: Silky, r: Rect, title: string, face = Bordered,
     align = CenterAlign)
   hover and sk.buttonPressed[MouseLeft]
 
-proc toolTile*(sk: Silky, r: Rect, tool, selected: Tool, active: bool): bool =
+proc toolTile*(sk: Silky, r: Rect, tool, selected: Tool, active: bool,
+    highlight = true): bool =
   let
     hover = active and sk.mousePos.overlaps(r)
-    color = if selected == tool: Forest else: Ink
+    chosen = highlight and selected == tool
+    color = if chosen: Forest else: Ink
   if hover: sk.cursor = Cursor(kind: PointerCursor)
-  sk.box(r, if selected == tool: Forest elif hover: Muted else: Edge)
+  sk.box(r, if chosen: Forest elif hover: Muted else: Edge)
   sk.box(rect(r.x+1,r.y+1,r.w-2,r.h-2),
-    if selected == tool: Mint elif hover: Wash else: Paper)
+    if chosen: Mint elif hover: Wash else: Paper)
   sk.drawImage($tool, r.xy + vec2(9,6), color)
   sk.label(rect(r.x+4,r.y+27,r.w-8,24), Names[tool], color, "Small", CenterAlign)
   sk.label(rect(r.x+r.w-22,r.y+4,16,18), Shortcuts[tool], Muted, "Small", CenterAlign)
