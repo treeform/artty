@@ -1,0 +1,24 @@
+name: Build
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: treeform/setup-nim-action@v6
+      - name: Install pinned dependencies
+        shell: bash
+        run: |
+          cd ..
+          nimby create
+          nimby sync artty/nimby.lock
+      - name: Test painting and gestures
+        run: nim r tests/test_painting.nim
+      - name: Build desktop editor
+        run: nim c -d:release --outdir:bin src/artty.nim

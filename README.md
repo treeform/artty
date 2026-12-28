@@ -1,0 +1,59 @@
+# Artty
+
+Artty is a single-canvas raster paint editor and a Nim painting library. The desktop app uses Silky and Windy, like its siblings [Eddy](https://github.com/treeform/eddy) and [Witty](https://github.com/treeform/witty). The library uses Pixie and can run headless.
+
+![Artty editing a coastal illustration](docs/artty.png)
+
+## Open the studio
+
+On Windows, download the executable from [Releases](https://github.com/treeform/artty/releases). Open it for a blank canvas, drop an image on the window, or pass an image path on the command line. Try the [Headland sample](examples/Headland.png).
+
+**Save** writes a PNG. When you open another format, Save asks where to put the PNG. **Save as** always lets you choose a new path. Images may be up to 4096 × 4096 pixels. The app supports PNG, JPEG, BMP, GIF (first frame), QOI, PPM and WebP input through Pixie.
+
+| Tool | How to use it |
+| --- | --- |
+| Brush · B | Drag to paint. Set the diameter with the slider or use the bracket keys for one-pixel adjustments. |
+| Line · L | Drag from the first endpoint to the second. Release to commit. |
+| Eyedropper · I | Click a pixel to pick its color and return to the brush. Click the hex value for a custom color. |
+| Clone · C | Alt-click (Option-click on macOS) to mark the source. Drag elsewhere to copy pixels from that source. |
+| Smudge · S | Drag across an edge to pull and blend its colors. |
+| Select · V | Drag a rectangle. Drag inside to move its pixels, or pull the lower-right handle to resize. Release to apply. |
+
+Use **Crop selection** or Enter to keep only the selected rectangle. **Canvas size** changes the canvas bounds from the upper left. Expansion and moving a selection expose transparent pixels, shown as a checkerboard. Start a new canvas for a white background.
+
+Scroll over the canvas to zoom toward the pointer. Hold Space and drag to pan. Click the zoom percentage to fit the canvas again. Escape cancels a gesture or clears a selection. Ctrl+Z undoes an edit and Ctrl+Shift+Z redoes it. Use Command on macOS.
+
+## Build
+
+Install Nim 2.2.4 or newer and [Nimby](https://github.com/treeform/nimby). In a fresh workspace, run
+
+```sh
+git clone https://github.com/treeform/artty.git
+nimby create
+nimby sync artty/nimby.lock
+cd artty
+nim c -d:release --outdir:bin src/artty.nim
+bin/artty examples/Headland.png
+```
+
+The desktop app uses OpenGL. Linux file dialogs use Zenity. The executable embeds its font and icons.
+
+## Paint from Nim
+
+Add Artty to a Nimby workspace with `nimby install https://github.com/treeform/artty.git`. Importing the package exposes painting operations without creating a window.
+
+```nim
+import artty
+
+let canvas = newCanvas(320, 200)
+let coral = rgbx(217, 106, 70, 255)
+canvas.paintLine(vec2(40, 145), vec2(262, 58), coral, 18)
+let framed = canvas.reframe(area(-12, -12, 344, 224))
+framed.savePng("stroke.png")
+```
+
+`loadCanvas` reads an image and `image[x, y]` samples a pixel. `paintLine` and `retouch` edit in place. For a clone stroke, pass a pre-stroke image copy and the offset from the destination to the source. `reframe` and `transformArea` return new images. An `Area` contains x, y, width and height in pixels. [Painting API](src/artty/painting.nim) · [Illustrated example](examples/headland.nim)
+
+Run the tests with `nim r tests/test_painting.nim`. To capture the studio window without showing it, run `bin/artty examples/Headland.png --screenshot=studio.png`.
+
+Artty is MIT-licensed. Rubik is distributed under the [SIL Open Font License](data/OFL-Rubik.txt).
