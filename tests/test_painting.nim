@@ -124,6 +124,72 @@ suite "Selection outlines":
     check single.image.width == 1 and single.image.height == 1 and single.image[0,0].a == 255
 
 suite "Editor gestures":
+  test "a rotated wand keeps its hole and clips at the canvas edge":
+    let img = newCanvas(9,9,blue)
+    for y in 0..2:
+      for x in 1..7: img[x,y] = red
+    img[5,1] = blue
+    let selected = img.connectedRegion(1,0,0)
+    let rotated = img.liftSelection(selected).transformed(0,0,1.5707963268'f)
+    check rotated.region.bounds == area(3,0,3,5)
+    check rotated.image[4,2] == Clear and not rotated.region.contains(4,2)
+    check rotated.image[5,1] == red and rotated.region.contains(5,1)
+    check rotated.image[0,0] == blue and rotated.image[4,4] == red
+
+  test "drag moves only a wand selection and undo restores the cutout":
+    let e = newEditor()
+    let img = newCanvas(20,12,blue)
+    for y in 2..6:
+      for x in 2..6: img[x,y] = red
+    img[4,4] = blue
+    e.replace(img)
+    e.changeTool(Wand)
+    e.down(vec2(2.5,2.5),false,false)
+    e.changeTool(DragTool)
+    e.down(vec2(4.5,4.5),false,false)
+    check e.gesture == Idle
+    e.down(vec2(2.5,2.5),false,false)
+    e.drag(vec2(10.5,3.5))
+    check e.image[2,2] == Clear and e.image[10,3] == red
+    check e.image[4,4] == blue and e.image[12,5] == blue
+    check not e.region.contains(12,5)
+    e.finish()
+    e.undo()
+    check e.image.data == img.data and not e.region.contains(4,4) and not e.canUndo
+    e.redo()
+    check e.selection == area(10,3,5,5)
+
+  test "rotate previews from original samples, commits on release and cancels on escape":
+    let e = newEditor()
+    let img = newCanvas(12,12,Clear)
+    img[4,5] = red
+    img[6,5] = blue
+    e.replace(img)
+    e.selection = area(4,5,3,1)
+    e.changeTool(DragTool)
+    e.down(vec2(5.5,1.5),false,true)
+    e.drag(vec2(8.5,2.5))
+    let oblique = e.image.copy()
+    var soft = false
+    for c in oblique.data:
+      if c.a > 0 and c.a < 255: soft = true
+    check soft
+    e.drag(vec2(9.5,5.5))
+    check e.image[5,4] == red and e.image[5,6] == blue
+    check e.selection == area(5,4,1,3) and e.region.contains(5,5)
+    e.drag(vec2(8.5,2.5))
+    check e.image.data == oblique.data
+    e.cancel()
+    check e.image.data == img.data and e.selection == area(4,5,3,1) and not e.canUndo
+    e.down(vec2(5.5,1.5),false,true)
+    e.drag(vec2(8.5,2.5))
+    e.finish()
+    check e.image.data == oblique.data and e.dirty
+    e.undo()
+    check e.image.data == img.data and not e.canUndo
+    e.redo()
+    check e.image.data == oblique.data
+
   test "left clicks extend a line and right click starts a separate chain":
     let e = newEditor()
     let blank = newCanvas(30,30)

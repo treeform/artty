@@ -3,11 +3,12 @@ import pixie, silky
 from silky/frames import frameMilliseconds
 import painting, editor, controls, capture, selectionoutline
 when defined(windows): import winicons
+elif defined(macosx): import macicons
 
 type
   Command = enum None, NewFile, OpenFile, Save, SaveAs, Quit, UndoEdit, RedoEdit,
     SelectAll, ResizeCanvas, CropSelection, ToggleHand, ZoomIn, ZoomOut, FitView,
-    CutPixels, CopyPixels, PastePixels, PlacePaste, DropPaste
+    CutPixels, CopyPixels, PastePixels, PlacePaste, DropPaste, TransformSelection
   AppMenu = enum NoMenu, FileMenu, EditMenu, ImageMenu, ViewMenu
   Panel = enum Closed, CanvasSize, NewCanvasSize, InkColor, DiscardChanges, Error, BrushSettings
   Studio = ref object
@@ -86,6 +87,7 @@ proc dispatch(s: Studio, cmd: Command, confirmed = false) =
       s.hand = false
     of PlacePaste: e.commitPaste()
     of DropPaste: e.cancelPaste()
+    of TransformSelection: s.chooseTool(DragTool)
     of UndoEdit: e.undo()
     of RedoEdit: e.redo()
     of ResizeCanvas: s.showSize(CanvasSize)
@@ -159,7 +161,7 @@ proc hotkeys(s: Studio) =
       e.selection = area(0, 0, e.image.width, e.image.height)
   else:
     if w.buttonPressed[KeyH]: s.hand = not s.hand
-    const keys = [KeyB, KeyL, KeyI, KeyC, KeyS, KeyV, KeyE, KeyG, KeyW]
+    const keys = [KeyB, KeyL, KeyI, KeyC, KeyS, KeyV, KeyE, KeyG, KeyW, KeyM]
     for tool in Tool:
       if w.buttonPressed[keys[tool.ord]]: s.chooseTool(tool)
     if w.buttonPressed[KeyLeftBracket]: e.diameter = max(1, e.diameter - 1)
@@ -171,21 +173,22 @@ proc hotkeys(s: Studio) =
 const
   MenuNames: array[AppMenu, string] = ["", "File", "Edit", "Image", "View"]
   MenuItems: array[AppMenu, seq[Command]] = [
-    @[], @[NewFile, OpenFile, Save, SaveAs, Quit], @[UndoEdit, RedoEdit, CutPixels, CopyPixels, PastePixels, SelectAll, PlacePaste, DropPaste],
+    @[], @[NewFile, OpenFile, Save, SaveAs, Quit], @[UndoEdit, RedoEdit, CutPixels, CopyPixels, PastePixels, SelectAll, TransformSelection, PlacePaste, DropPaste],
     @[ResizeCanvas, CropSelection], @[ToggleHand, ZoomIn, ZoomOut, FitView]]
   ModKey = when defined(macosx): "Cmd+" else: "Ctrl+"
   Titles: array[Command, string] = ["", "New…", "Open…", "Save", "Save As…", "Quit",
     "Undo", "Redo", "Select All", "Canvas Size…", "Crop Selection", "Pan",
-    "Zoom In", "Zoom Out", "Fit Canvas", "Cut", "Copy", "Paste", "Place Paste", "Cancel Paste"]
+    "Zoom In", "Zoom Out", "Fit Canvas", "Cut", "Copy", "Paste", "Place Paste", "Cancel Paste", "Drag / Rotate"]
   Keys: array[Command, string] = ["", ModKey & "N", ModKey & "O", ModKey & "S",
     ModKey & "Shift+S", "", ModKey & "Z", ModKey & "Shift+Z", ModKey & "A",
-    "", "Enter", "H", "+", "−", "0", ModKey & "X", ModKey & "C", ModKey & "V", "Enter", "Esc"]
+    "", "Enter", "H", "+", "−", "0", ModKey & "X", ModKey & "C", ModKey & "V", "Enter", "Esc", "M"]
 
 proc available(s: Studio, command: Command): bool =
   case command
   of PlacePaste, DropPaste: s.e.floating != nil
   of UndoEdit: s.e.canUndo or s.e.floating != nil
   of RedoEdit: s.e.canRedo
+  of TransformSelection: s.e.selection.w > 0
   of CropSelection: s.e.selection.w > 0 and s.e.floating == nil
   of ZoomIn: s.zoom < MaxZoom
   of ZoomOut: s.zoom > MinZoom
@@ -233,7 +236,6 @@ proc menuBar(s: Studio, active: bool): bool =
     width = sk.size.x
   result = s.menu != NoMenu
   sk.drawRect(vec2(0), vec2(width, Header), Paper)
-  sk.drawImage("mark", vec2(6, 5))
   if not active:
     s.openMenu(NoMenu)
   elif w.buttonDown[KeyLeftAlt] or w.buttonDown[KeyRightAlt]:
@@ -252,7 +254,7 @@ proc menuBar(s: Studio, active: bool): bool =
       s.command = MenuItems[s.menu][s.menuIndex]
       s.openMenu(NoMenu)
 
-  var x = 30'f
+  var x = 2'f
   var popupX = x
   var onRoot = false
   for menu in FileMenu..ViewMenu:
@@ -312,7 +314,7 @@ proc toolbar(s: Studio, active: bool) =
     height = barHeight(width)
   sk.drawRect(vec2(0,Header),vec2(width,height),Paper)
   sk.drawRect(vec2(0,Header+height-1),vec2(width,1),Edge)
-  for tool in Tool:
+  for tool in Brush..Wand:
     let r = rect(5+tool.ord.float32*27,Header+5,26,29)
     if active and sk.mousePos.overlaps(r):
       s.hint = Names[tool] & " (" & Shortcuts[tool] & ")"
@@ -497,23 +499,37 @@ proc board(s: Studio, active: bool) =
     let r = e.selection
     rect(origin+vec2(r.x.float32,r.y.float32)*scale,vec2(r.w.float32,r.h.float32)*scale)
   proc grip(r: Rect): Rect = rect(r.xy+r.wh-vec2(5),vec2(10))
+  proc rotationKnob(r: Rect): Vec2 =
+    if e.gesture == RotatePixels: return origin + e.last*scale
+    let above = r.y - 17
+    let below = r.y + r.h + 17
+    let y = if above >= board.y + 7: above
+            elif below <= board.y + board.h - 7: below
+            else: board.y + 9
+    vec2(clamp(r.x + r.w/2, board.x+8, board.x+board.w-8), y)
   let
     onSheet = inside and sk.mousePos.overlaps(sheet)
-    handle = e.tool == Select and e.selection.w > 0 and sk.mousePos.overlaps(grip(selectionRect()))
+    selectedRect = selectionRect()
+    rotateHandle = e.tool == DragTool and e.selection.w > 0 and selectedRect.overlaps(board) and
+      (sk.mousePos - rotationKnob(selectedRect)).length <= 9
+    handle = rotateHandle or (e.tool == Select and e.selection.w > 0 and sk.mousePos.overlaps(grip(selectedRect)))
     raw = (sk.mousePos-origin)/scale
     point = clamp(raw,vec2(0.5),pixels-vec2(0.5))
   if active:
     if panning: sk.cursor = Cursor(kind: ClosedHandCursor)
     elif inside and handDrag: sk.cursor = Cursor(kind: OpenHandCursor)
+    elif e.gesture in {RotatePixels, DragPixels}: sk.cursor = Cursor(kind: ClosedHandCursor)
+    elif rotateHandle or (onSheet and e.tool == DragTool and e.selection.w > 0 and
+        e.region.contains(floor(raw.x).int, floor(raw.y).int)): sk.cursor = Cursor(kind: OpenHandCursor)
     elif onSheet: sk.cursor = Cursor(kind: CrosshairCursor)
     if not panning and not handDrag and inside and sk.buttonPressed[MouseRight] and
         (onSheet or e.tool == Line):
       e.secondaryDown(point)
     elif not panning and e.gesture == Idle and
         (onSheet or (inside and handle)) and sk.buttonPressed[MouseLeft]:
-      e.down(point, w.buttonDown[KeyLeftAlt] or w.buttonDown[KeyRightAlt], handle)
+      e.down(if e.tool == DragTool: raw else: point, w.buttonDown[KeyLeftAlt] or w.buttonDown[KeyRightAlt], handle)
     if e.gesture notin {Idle, Pan}:
-      e.drag(point)
+      e.drag(if e.tool == DragTool: raw else: point)
       if sk.buttonReleased[MouseLeft] or not w.buttonDown[MouseLeft]:
         e.finish()
   sk.pushClipRect(board)
@@ -541,6 +557,13 @@ proc board(s: Studio, active: bool) =
   let selected = selectionRect()
   s.drawFloating(selected)
   s.drawSelection(selected, board)
+  if e.tool == DragTool and e.selection.w > 0 and selected.overlaps(board):
+    let knob = rotationKnob(selected)
+    let towards = selected.xy + selected.wh/2 - knob
+    if towards.length > 8:
+      let unit = towards / towards.length
+      sk.lineGuide(knob + unit*5, knob + unit*min(17'f,towards.length))
+    sk.brushRing(knob, 5)
   if e.selection.w > 0 and e.tool == Select:
     let g = grip(selected)
     sk.drawRect(g.xy,g.wh,Forest)
@@ -558,6 +581,7 @@ proc board(s: Studio, active: bool) =
     elif s.hand: "Drag to pan · Scroll to zoom"
     elif e.floating != nil: "Drag to move or resize · Enter to place · Esc to cancel"
     elif e.notice.len > 0: e.notice
+    elif e.tool == DragTool and e.selection.w == 0: "Select an area with the box (V) or wand (W)"
     elif e.tool == Line and e.lineFrom.isSome:
       "Line  ·  Left-click to extend · Right-click to end"
     elif e.tool == Select and e.selection.w > 0:
@@ -729,6 +753,10 @@ proc runStudio*() =
   when defined(windows):
     let icons = w.installIcons()
     defer: icons.close()
+  elif defined(macosx):
+    installDockIcon()
+  else:
+    w.icon = decodeImage(staticRead("../../data/app-icon.png"))
   w.size = (vec2(1080,700)*max(1'f,w.contentScale)).ivec2
   w.makeContextCurrent()
   loadExtensions()

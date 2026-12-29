@@ -39,8 +39,6 @@ proc assets*(): AtlasSources =
   let round = "<svg viewBox='0 0 18 18'><rect width='18' height='18' rx='5' fill='white'/></svg>"
   result.addSvg("round.9patch", round)
   result.addSvg("textbox.9patch", "<svg viewBox='0 0 18 18'><rect width='18' height='18' fill='#343c47'/></svg>")
-  const mark = staticRead("../../data/mark.svg")
-  result.addSvg("mark", mark, vec2(19))
   const paths = [
     "M8 16L16 5Q18 2 20 4Q22 6 19 9L10 18Z M8 16Q4 15 4 19Q4 21 2 21Q8 24 10 18",
     "M5 19L19 5 M3 18L6 21L8 18L5 16Z M16 5L19 2L22 5L19 8Z",
@@ -53,7 +51,7 @@ proc assets*(): AtlasSources =
     "M3 21L15 9L17 11L5 23Z M12 12L14 14 M17 2V6 M21 6H23 M7 6H10 M18 16L20 18"]
   proc glyph(d: string): string =
     "<svg viewBox='0 0 24 24'><path fill='none' stroke='white' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round' d='" & d & "'/></svg>"
-  for tool in Tool:
+  for tool in Brush..Wand:
     result.addSvg($tool, glyph(paths[tool.ord]), vec2(18))
   for (name, path) in [
     ("chevron", "M7 10L12 15L17 10"),

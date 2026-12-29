@@ -3,8 +3,8 @@ import pixie
 import painting
 
 type
-  Tool* = enum Brush, Line, Eyedropper, CloneBrush, SmudgeBrush, Select, Eraser, Bucket, Wand
-  Gesture* = enum Idle, Stroke, Marquee, MoveArea, ScaleArea, Pan
+  Tool* = enum Brush, Line, Eyedropper, CloneBrush, SmudgeBrush, Select, Eraser, Bucket, Wand, DragTool
+  Gesture* = enum Idle, Stroke, Marquee, MoveArea, ScaleArea, Pan, DragPixels, RotatePixels
   Snapshot = object
     image: Image
     region: Region
@@ -17,6 +17,7 @@ type
     pasteStart: Snapshot
     previousTool: Tool
     stroke: BrushStroke
+    lifted: LiftedSelection
     opacity*, hardness*, tolerance*: int
     tool*: Tool
     gesture*: Gesture
@@ -32,13 +33,14 @@ type
     refresh*: bool
 
 const
-  Names*: array[Tool, string] = ["Brush", "Line", "Eyedropper", "Clone", "Smudge", "Select", "Eraser", "Fill bucket", "Magic wand"]
-  Shortcuts*: array[Tool, string] = ["B", "L", "I", "C", "S", "V", "E", "G", "W"]
+  Names*: array[Tool, string] = ["Brush", "Line", "Eyedropper", "Clone", "Smudge", "Select", "Eraser", "Fill bucket", "Magic wand", "Drag / Rotate"]
+  Shortcuts*: array[Tool, string] = ["B", "L", "I", "C", "S", "V", "E", "G", "W", "M"]
   Directions*: array[Tool, string] = [
     "Drag to paint", "Left-click to start a line", "Click a pixel to pick its color",
     "Right-click a source, then left-click or drag to clone", "Drag through color to blend it",
     "Drag a rectangle, then move it or resize its corner", "Drag to erase to transparency",
-    "Click to fill connected colors", "Click to select connected colors"]
+    "Click to fill connected colors", "Click to select connected colors",
+    "Drag inside to move · Drag the round handle to rotate"]
 
 proc selection*(e: Editor): Area = e.region.bounds
 proc `selection=`*(e: Editor, r: Area) = e.region = Region(bounds: r)
@@ -49,6 +51,7 @@ proc replace*(e: Editor, image: Image, path = "") =
   e.selection = Area()
   e.gesture = Idle
   e.stroke = nil
+  e.lifted = nil
   e.before = Snapshot()
   e.pasteStart = Snapshot()
   e.floating = nil
@@ -100,11 +103,12 @@ proc commit(e: Editor, old: Snapshot) =
 
 proc cancel*(e: Editor) =
   case e.gesture
-  of Stroke: e.restore(e.before)
+  of Stroke, DragPixels, RotatePixels: e.restore(e.before)
   of Marquee, MoveArea, ScaleArea: e.region = e.initial
   else: discard
   e.gesture = Idle
   e.stroke = nil
+  e.lifted = nil
   e.before = Snapshot()
 
 proc cancelPaste*(e: Editor) =
@@ -224,7 +228,11 @@ proc down*(e: Editor, p: Vec2, alt, handle: bool) =
   e.last = p
   let x = floor(p.x).int
   let y = floor(p.y).int
-  if e.tool == Select:
+  if e.tool == DragTool:
+    if e.selection.w == 0 or (not handle and not e.region.contains(x,y)): return
+    e.before = e.snapshot
+    e.gesture = if handle: RotatePixels else: DragPixels
+  elif e.tool == Select:
     e.initial = e.region
     if handle: e.gesture = ScaleArea
     elif e.selection.w > 0 and e.region.contains(x,y):
@@ -274,6 +282,25 @@ proc drag*(e: Editor, p: Vec2) =
     sy = floor(e.start.y).int
     r = e.initial.bounds
   case e.gesture
+  of DragPixels, RotatePixels:
+    let b = e.before.region.bounds
+    var dx, dy: int
+    var angle: float32
+    if e.gesture == RotatePixels:
+      let center = vec2(b.x.float32+b.w.float32/2, b.y.float32+b.h.float32/2)
+      let a = e.start - center
+      let v = p - center
+      if v.lengthSq < 0.0001: return
+      angle = arctan2(a.x*v.y - a.y*v.x, dot(a,v))
+    else:
+      dx = clamp(x-sx, -b.x, e.image.width-b.x-b.w)
+      dy = clamp(y-sy, -b.y, e.image.height-b.y-b.h)
+    if dx == 0 and dy == 0 and abs(angle) < 0.00001:
+      e.restore(e.before)
+    else:
+      if e.lifted == nil: e.lifted = e.before.image.liftSelection(e.before.region)
+      (e.image, e.region) = e.lifted.transformed(dx, dy, angle)
+      e.refresh = true
   of Marquee: e.selection = area(min(x,sx), min(y,sy), abs(x-sx)+1, abs(y-sy)+1)
   of MoveArea:
     e.region.bounds = area(clamp(r.x + x - sx, 0, e.image.width - r.w),
@@ -289,6 +316,9 @@ proc drag*(e: Editor, p: Vec2) =
 
 proc finish*(e: Editor) =
   case e.gesture
+  of DragPixels, RotatePixels:
+    if e.region != e.before.region or e.before.image.data != e.image.data:
+      e.commit(e.before)
   of Stroke:
     if e.before.image.data != e.image.data: e.commit(e.before)
   of MoveArea, ScaleArea:
@@ -303,4 +333,5 @@ proc finish*(e: Editor) =
   else: discard
   e.gesture = Idle
   e.stroke = nil
+  e.lifted = nil
   e.before = Snapshot()
