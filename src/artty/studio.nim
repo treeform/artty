@@ -756,7 +756,8 @@ proc runStudio*() =
   elif defined(macosx):
     installDockIcon()
   else:
-    w.icon = decodeImage(staticRead("../../data/app-icon.png"))
+    const embeddedPng = staticRead("../../data/app-icon.png")
+    w.icon = decodeImage(embeddedPng)
   w.size = (vec2(1080,700)*max(1'f,w.contentScale)).ivec2
   w.makeContextCurrent()
   loadExtensions()
