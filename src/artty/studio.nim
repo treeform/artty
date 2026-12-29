@@ -1,7 +1,7 @@
 import std/[algorithm, math, options, os, strutils]
 import pixie, silky
 from silky/frames import frameMilliseconds
-import painting, editor, controls, capture, selectionoutline
+import painting, editor, controls, capture, selectionoutline, colorpicker
 from palette import colorFamily, compareSwatches
 when defined(windows): import winicons
 elif defined(macosx): import macicons
@@ -33,6 +33,7 @@ type
     tipDrag, tipFocus: int
     firstSwatch: int
     fields: array[2,string]
+    picker: ColorPicker
     message, dropped: string
     menu: AppMenu
     menuIndex: int
@@ -417,7 +418,7 @@ proc paletteDock(s: Studio, layout: PaletteLayout, count: int, active: bool) =
     s.hint = "Edit foreground color  " & hex
     sk.cursor = Cursor(kind: PointerCursor)
     if sk.buttonPressed[MouseLeft]:
-      s.fields[0] = hex
+      s.picker = newColorPicker(e.ink)
       s.panel = InkColor
       s.message = ""
   sk.drawRect(tile.xy,tile.wh,e.ink)
@@ -637,6 +638,7 @@ proc board(s: Studio, active: bool, paletteTop: float32) =
   sk.label(rect(messageX,foot,max(0'f,sk.size.x-NavWidth-messageX-10),Footer),msg,Muted,"Small")
 
 proc closePanel(s: Studio) =
+  if s.panel == InkColor: clearPickerFields()
   s.panel = Closed
   s.message = ""
   for field in ["value0", "value1"]:
@@ -690,6 +692,14 @@ proc brushPopup(s: Studio) =
     sk.label(row,$value & (if i == 0: " px" else: "%"),Ink,"Small",RightAlign)
 
 proc dialog(s: Studio) =
+  if s.panel == InkColor:
+    case s.picker.drawColorPicker(s.sk,s.window,s.e.ink)
+    of ApplyColor:
+      s.e.ink = s.picker.color
+      s.closePanel()
+    of CancelColor: s.closePanel()
+    of Picking: discard
+    return
   if s.panel == BrushSettings:
     s.brushPopup()
     return
@@ -706,50 +716,41 @@ proc dialog(s: Studio) =
   let title = case kind
     of CanvasSize: "Canvas size"
     of NewCanvasSize: "New canvas"
-    of InkColor: "Custom color"
     of DiscardChanges: "Discard unsaved changes?"
     of Error: "Artty"
     else: ""
   sk.label(rect(x+20,y+12,width-40,35),title,Ink,"Title")
   case kind
-  of InkColor, CanvasSize, NewCanvasSize:
-    let count = if kind == InkColor: 1 else: 2
+  of CanvasSize, NewCanvasSize:
+    const count = 2
     let fw = (width-40-(count-1).float32*12)/count.float32
     for i in 0..<count:
       let fx = x+20+i.float32*(fw+12)
-      let name = if kind == InkColor: "Hex color" elif i == 0: "Width (px)" else: "Height (px)"
+      let name = if i == 0: "Width (px)" else: "Height (px)"
       sk.label(rect(fx,y+51,fw,20),name,Muted,"Small")
       sk.box(rect(fx,y+74,fw,37),Edge)
       sk.at = vec2(fx+1,y+75)
       sk.textBox(w,"value" & $i,s.fields[i],fw-2,35,false,singleLine=true,centerVertically=true)
     let hint = if s.message.len > 0: s.message
       elif kind == CanvasSize: "Adds or trims pixels on the right and bottom."
-      elif kind == NewCanvasSize: "Each side can be 1 to 4096 pixels."
-      else: "Enter six hexadecimal digits, for example #D96A46."
+      else: "Each side can be 1 to 4096 pixels."
     sk.label(rect(x+20,y+115,width-40,42),hint,if s.message.len>0: Orange else: Muted,"Small")
     if sk.button(rect(x+width-194,y+166,79,34),"Cancel") or w.buttonPressed[KeyEscape]:
       s.closePanel()
     elif sk.button(rect(x+width-104,y+166,84,34),if kind == NewCanvasSize: "Create" else: "Apply",Primary) or w.buttonPressed[KeyEnter]:
       try:
-        if kind == InkColor:
-          var hex = s.fields[0].strip
-          hex.removePrefix("#")
-          if hex.len != 6 or hex.find(AllChars - HexDigits) >= 0:
-            raise newException(ValueError,"Enter a six-digit hex color.")
-          s.e.ink = parseHtmlHex("#" & hex).rgbx
+        let width = parseInt(s.fields[0].strip)
+        let height = parseInt(s.fields[1].strip)
+        checkSize(width,height)
+        if kind == CanvasSize:
+          s.frameCanvas(area(0,0,width,height))
         else:
-          let width = parseInt(s.fields[0].strip)
-          let height = parseInt(s.fields[1].strip)
-          checkSize(width,height)
-          if kind == CanvasSize:
-            s.frameCanvas(area(0,0,width,height))
-          else:
-            s.e.replace(newCanvas(width,height))
-            s.firstSwatch = 0
-            s.resetView()
+          s.e.replace(newCanvas(width,height))
+          s.firstSwatch = 0
+          s.resetView()
         s.closePanel()
       except ValueError:
-        s.message = if kind == InkColor: "Enter a six-digit hex color." else: "Enter a width and height from 1 to 4096."
+        s.message = "Enter a width and height from 1 to 4096."
   of DiscardChanges:
     sk.label(rect(x+20,y+55,width-40,54),"Changes to " & s.e.name & " will be lost.")
     if sk.button(rect(x+width-233,y+166,116,34),"Keep editing") or w.buttonPressed[KeyEscape]:

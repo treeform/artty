@@ -91,8 +91,8 @@ proc assets*(): AtlasSources =
   let font = parseTtf(fontBytes)
   for (name, size) in [("Default",14), ("Small",12), ("Title",18)]:
     result.addFont(font, name, size.float32, dynamic = true)
-  let round = "<svg viewBox='0 0 18 18'><rect width='18' height='18' rx='5' fill='white'/></svg>"
-  result.addSvg("round.9patch", round)
+  for (name, fill) in [("round.9patch","white"),("scrollbar.track.9patch","#252a32"),("scrollbar.9patch","#717f8b")]:
+    result.addSvg(name, "<svg viewBox='0 0 18 18'><rect width='18' height='18' rx='5' fill='" & fill & "'/></svg>")
   result.addSvg("textbox.9patch", "<svg viewBox='0 0 18 18'><rect width='18' height='18' fill='#343c47'/></svg>")
   const paths: array[Tool, string] = [
     "M8 16L16 5Q18 2 20 4Q22 6 19 9L10 18Z M8 16Q4 15 4 19Q4 21 2 21Q8 24 10 18",
