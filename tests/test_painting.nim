@@ -65,6 +65,64 @@ suite "Painting library":
     img.savePng(dest)
     check loadCanvas(dest).data == img.data
 
+suite "Image swatches":
+  test "flat artwork keeps exact shades in hue and lightness order":
+    let img = newCanvas(9,1,Clear)
+    let darkRed = rgbx(128,0,0,255)
+    let nearRed = rgbx(129,0,0,255)
+    let gray = rgbx(72,72,72,255)
+    for i, c in [blue, red, White, gray, darkRed, nearRed, Clear, rgbx(0,0,64,64), red]:
+      img[i,0] = c
+    check img.dominantColors() == @[gray, White, darkRed, nearRed, red, blue]
+    check newCanvas(1,1,Clear).dominantColors().len == 0
+
+  test "texture yields representative source colors, independent of pixel order":
+    let img = newCanvas(128,64,red)
+    let accent = rgbx(6,150,180,255)
+    for y in 0..<img.height:
+      for x in 0..<img.width:
+        if x < 32: img[x,y] = accent
+        elif x < 80:
+          let level = ((x + y*7) mod 160).uint8
+          img[x,y] = rgbx(level,level,level,255)
+    img[127,0] = rgbx(252,3,3,255)
+    img[127,1] = rgbx(0,1,0,1)
+    let colors = img.dominantColors()
+    check colors.len in 3..40
+    check red in colors and accent in colors
+    check rgbx(0,255,0,255) notin colors
+    for i, c in colors:
+      check c in img.data
+      check colors.find(c) == i
+    let reversed = newCanvas(img.width,img.height)
+    for i, c in img.data: reversed.data[img.data.high-i] = c
+    check reversed.dominantColors() == colors
+
+  test "a wide color range fits the dock and retains its dominant color":
+    let img = newCanvas(32,32,red)
+    for i in 0..<512:
+      img.data[i] = rgbx(((i shr 6)*32).uint8, (((i shr 3) and 7)*32).uint8,
+        ((i and 7)*32).uint8, 255)
+    let colors = img.dominantColors()
+    check colors.len == 40 and red in colors
+    for c in colors: check c in img.data
+
+  test "opening replaces the palette and editing keeps it stable":
+    let e = newEditor()
+    check e.showStandardColors
+    e.replace(newCanvas(4,4,blue), "blue.png")
+    check e.imageColors == @[blue] and not e.showStandardColors
+    e.image[0,0] = red
+    e.markSaved("copy.png")
+    check e.imageColors == @[blue]
+    e.showStandardColors = true
+    e.replace(newCanvas(2,1,red), "red.png")
+    check e.imageColors == @[red] and not e.showStandardColors
+    e.replace(newCanvas(2,1,Clear), "transparent.png")
+    check e.imageColors.len == 0 and e.showStandardColors
+    e.replace(newCanvas(4,4))
+    check e.imageColors.len == 0 and e.showStandardColors
+
 suite "Selection outlines":
   test "box and wand share marching dashes around outside edges and holes":
     let img = newCanvas(10,10,red)

@@ -2,13 +2,14 @@ import std/[math, options, os, strutils]
 import pixie, silky
 from silky/frames import frameMilliseconds
 import painting, editor, controls, capture, selectionoutline
+from palette import colorFamily
 when defined(windows): import winicons
 elif defined(macosx): import macicons
 
 type
   Command = enum None, NewFile, OpenFile, Save, SaveAs, Quit, UndoEdit, RedoEdit,
     SelectAll, ResizeCanvas, CropSelection, ToggleHand, ZoomIn, ZoomOut, FitView,
-    CutPixels, CopyPixels, PastePixels, PlaceSelection, CancelSelection, TransformSelection
+    CutPixels, CopyPixels, PastePixels, PlaceSelection, CancelSelection, TransformSelection, TogglePalette
   AppMenu = enum NoMenu, FileMenu, EditMenu, ImageMenu, ViewMenu
   Panel = enum Closed, CanvasSize, NewCanvasSize, InkColor, DiscardChanges, Error, BrushSettings
   Studio = ref object
@@ -97,6 +98,8 @@ proc dispatch(s: Studio, cmd: Command, confirmed = false) =
       s.hand = false
       e.selectAll()
     of ToggleHand: s.hand = not s.hand
+    of TogglePalette:
+      if e.imageColors.len > 0: e.showStandardColors = not e.showStandardColors
     of ZoomIn: s.zoomAt(ZoomStep, vec2(0))
     of ZoomOut: s.zoomAt(1 / ZoomStep, vec2(0))
     of FitView: s.resetView()
@@ -173,17 +176,18 @@ const
   MenuNames: array[AppMenu, string] = ["", "File", "Edit", "Image", "View"]
   MenuItems: array[AppMenu, seq[Command]] = [
     @[], @[NewFile, OpenFile, Save, SaveAs, Quit], @[UndoEdit, RedoEdit, CutPixels, CopyPixels, PastePixels, SelectAll, TransformSelection, PlaceSelection, CancelSelection],
-    @[ResizeCanvas, CropSelection], @[ToggleHand, ZoomIn, ZoomOut, FitView]]
+    @[ResizeCanvas, CropSelection], @[ToggleHand, ZoomIn, ZoomOut, FitView, TogglePalette]]
   ModKey = when defined(macosx): "Cmd+" else: "Ctrl+"
   Titles: array[Command, string] = ["", "New…", "Open…", "Save", "Save As…", "Quit",
     "Undo", "Redo", "Select All", "Canvas Size…", "Crop Selection", "Pan",
-    "Zoom In", "Zoom Out", "Fit Canvas", "Cut", "Copy", "Paste", "Place Selection", "Cancel Selection", "Drag / Rotate"]
+    "Zoom In", "Zoom Out", "Fit Canvas", "Cut", "Copy", "Paste", "Place Selection", "Cancel Selection", "Drag / Rotate", "Use Image Colors"]
   Keys: array[Command, string] = ["", ModKey & "N", ModKey & "O", ModKey & "S",
     ModKey & "Shift+S", "", ModKey & "Z", ModKey & "Shift+Z", ModKey & "A",
-    "", "Enter", "H", "+", "−", "0", ModKey & "X", ModKey & "C", ModKey & "V", "Enter", "Esc", "M"]
+    "", "Enter", "H", "+", "−", "0", ModKey & "X", ModKey & "C", ModKey & "V", "Enter", "Esc", "M", ""]
 
 proc available(s: Studio, command: Command): bool =
   case command
+  of TogglePalette: s.e.imageColors.len > 0
   of PlaceSelection, CancelSelection: s.e.hasFloating
   of UndoEdit: s.e.canUndo
   of RedoEdit: s.e.canRedo
@@ -294,7 +298,8 @@ proc menuBar(s: Studio, active: bool): bool =
     if hover and (sk.mouseDelta != vec2(0) or pressed):
       s.menuIndex = if enabled: i else: -1
     if i == s.menuIndex and enabled: sk.drawRect(r.xy,r.wh,Edge)
-    sk.label(rect(r.x+8,r.y,r.w-16,r.h),Titles[cmd],if enabled: Ink else: Muted)
+    let title = if cmd == TogglePalette and not s.e.showStandardColors: "Use Standard Colors" else: Titles[cmd]
+    sk.label(rect(r.x+8,r.y,r.w-16,r.h),title,if enabled: Ink else: Muted)
     sk.label(rect(r.x,r.y,r.w-9,r.h),Keys[cmd],Muted,"Small",RightAlign)
     if hover and enabled:
       if pressed: s.armed = cmd
@@ -359,7 +364,7 @@ proc toolbar(s: Studio, active: bool) =
     s.icon(rect(canvasX,settingsY+5,29,29),"canvas",ResizeCanvas,active)
     s.icon(rect(canvasX+30,settingsY+5,29,29),"crop",CropSelection,active)
 
-let swatchColors = block:
+let standardColors = block:
   var colors: array[Palette.len, ColorRGBX]
   for i, entry in Palette: colors[i] = parseHtmlHex(entry[1]).rgbx
   colors
@@ -367,25 +372,25 @@ let swatchColors = block:
 proc markColor(color: ColorRGBX): ColorRGBX =
   if 299*color.r.int + 587*color.g.int + 114*color.b.int >= 145000: Stage else: White
 
-proc paletteDock(s: Studio, layout: PaletteLayout, active: bool) =
+proc paletteDock(s: Studio, layout: PaletteLayout, colors: openArray[ColorRGBX], active: bool) =
   let sk = s.sk
   let e = s.e
   sk.drawRect(layout.panel.xy,layout.panel.wh,Paper)
   sk.drawRect(layout.panel.xy,vec2(layout.panel.w,1/sk.uiScale),Edge)
-  for i, entry in Palette:
+  for i, color in colors:
     let
       r = layout.swatchRect(i)
-      color = swatchColors[i]
       local = sk.mousePos - r.xy
       hover = active and local.x >= 0 and local.x < r.w and local.y >= 0 and local.y < r.h
     if hover:
-      s.hint = entry[0] & "  " & entry[1]
+      s.hint = if e.showStandardColors: Palette[i][0] & "  " & Palette[i][1]
+               else: $color.colorFamily & "  " & color.color.toHtmlHex
       sk.cursor = Cursor(kind: PointerCursor)
       if sk.buttonPressed[MouseLeft]: e.ink = color
     sk.drawRect(r.xy,r.wh,color)
     if hover:
       sk.outline(rect(r.xy+vec2(1),r.wh-vec2(2)),markColor(color))
-  let selected = swatchColors.find(e.ink)
+  let selected = colors.find(e.ink)
   if selected >= 0:
     let r = layout.swatchRect(selected)
     sk.outline(rect(r.xy+vec2(1),r.wh-vec2(2)),markColor(e.ink))
@@ -751,9 +756,11 @@ proc draw(s: Studio) =
   let menuCaptured = s.menuBar(closed and s.e.gesture == Idle and not s.sizing)
   if not menuCaptured: s.hotkeys()
   s.toolbar(closed and not menuCaptured and s.e.gesture == Idle)
-  let palette = paletteLayout(sk.size,sk.uiScale)
+  let palette = paletteLayout(sk.size,sk.uiScale,if s.e.showStandardColors: 0 else: s.e.imageColors.len)
   let active = closed and s.panel == Closed and not menuCaptured and not s.sizing
-  s.paletteDock(palette,active and s.e.gesture == Idle)
+  let paletteActive = active and s.e.gesture == Idle
+  if s.e.showStandardColors: s.paletteDock(palette,standardColors,paletteActive)
+  else: s.paletteDock(palette,s.e.imageColors,paletteActive)
   s.board(active and s.panel == Closed, palette.panel.y)
   if not closed: s.dialog()
   sk.endUi()

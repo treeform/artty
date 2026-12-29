@@ -33,36 +33,41 @@ proc barHeight*(width: float32): float32 =
 type PaletteLayout* = object
   panel*, foreground*: Rect
   columns, gridX, gridY, gridWidth, rowHeight: int
+  imageColors: bool
   scale: float32
 
-proc paletteLayout*(size: Vec2, scale: float32): PaletteLayout =
+proc paletteLayout*(size: Vec2, scale: float32, imageColorCount = 0): PaletteLayout =
   ## Align the dock to physical pixels, including its one-pixel gutters.
   const pairs = Palette.len div 2
   let
-    columns = if size.x >= 640: pairs else: pairs div 2
-    rows = Palette.len div columns
+    maxColumns = if size.x >= 640: pairs else: pairs div 2
+    count = if imageColorCount > 0: imageColorCount else: Palette.len
+    rows = (count + maxColumns - 1) div maxColumns
+    columns = (count + rows - 1) div rows
     pad = max(1, round(6 * scale).int)
     gridX = round((if size.x >= 500: 135'f else: 52'f) * scale).int
     width = round(size.x * scale).int
     bottom = round((size.y - Footer) * scale).int
-    ideal = if rows == 2: 30'f else: 24'f
+    ideal = if size.x >= 640: 30'f else: 24'f
     rowHeight = max(1, floor(min(ideal, size.y * 0.28 / rows.float32) * scale).int)
     gridHeight = rows * rowHeight + rows - 1
     height = gridHeight + 2 * pad + 1
     gridY = bottom - height + 1 + pad
+    available = max(0, width-gridX-pad)
+    gridWidth = if imageColorCount > 0: min(available, columns * round(88*scale).int) else: available
   result = PaletteLayout(
     panel: rect(0, (bottom-height).float32/scale, size.x, height.float32/scale),
     foreground: rect(pad.float32/scale, gridY.float32/scale,
       (gridX-2*pad).float32/scale, gridHeight.float32/scale),
     columns: columns, gridX: gridX, gridY: gridY,
-    gridWidth: max(0,width-gridX-pad), rowHeight: rowHeight, scale: scale)
+    gridWidth: gridWidth, rowHeight: rowHeight, scale: scale, imageColors: imageColorCount > 0)
 
 proc swatchRect*(layout: PaletteLayout, index: int): Rect =
   const pairs = Palette.len div 2
   let
     hue = index mod pairs
-    col = hue mod layout.columns
-    row = (hue div layout.columns) * 2 + index div pairs
+    col = if layout.imageColors: index mod layout.columns else: hue mod layout.columns
+    row = if layout.imageColors: index div layout.columns else: (hue div layout.columns) * 2 + index div pairs
     # Split remaining pixels evenly while keeping each light/dark pair aligned.
     pitch = layout.gridWidth + 1
     left = col * pitch div layout.columns

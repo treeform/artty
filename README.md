@@ -33,7 +33,9 @@ Press **Enter** to place the floating selection or **Esc** to return it to its o
 
 **Edit → Cut, Copy, Paste** uses the system image clipboard (Ctrl+X/C/V, or Command on macOS). Copy or cut uses the floating pixels, the selected area, or the whole image when there is no selection. A paste uses the same floating selection controls. Large pastes start scaled to fit the canvas.
 
-The bottom palette holds 40 swatches with lighter shades below their partners. Click a swatch to paint with it. A check marks the active preset, and hovering shows its name and hex value in the status bar. Click the foreground color at the left to enter a custom hex color.
+Opening an image fills the bottom palette with up to 40 colors from its visible pixels. Artwork with 40 or fewer colors keeps every shade. For photos and textured images, Artty picks common colors and distinct accents. Neutrals come first, then hue families from red through pink, each ordered dark to light. The swatches stay in place as you paint.
+
+Click a swatch to paint with it. A check marks the active color, and hovering shows its name or hue family and hex value. Click the foreground color at the left to enter a custom hex color. **View → Use Standard Colors** brings back the 40 presets, and **View → Use Image Colors** restores the extracted swatches. New canvases and fully transparent images start with the standard palette.
 
 The top strip holds the painting tools and brush settings. Hover over a tool icon to see its name and shortcut in the status bar. File, Edit, Image, and View open command menus. Use the arrow keys to navigate an open menu, Enter to choose, or Escape to dismiss.
 
@@ -75,6 +77,8 @@ framed.savePng("stroke.png")
 ```
 
 `loadCanvas` reads an image and `image[x, y]` samples a pixel. `paintLine` and `retouch` edit in place. For a clone stroke, pass a pre-stroke image copy and the offset from the destination to the source. `reframe` and `transformArea` return new images. An `Area` contains x, y, width and height in pixels. [Painting API](src/artty/painting.nim) · [Illustrated example](examples/headland.nim)
+
+Use `image.dominantColors()` to get the same sorted swatches in a headless application. It returns an empty sequence for a fully transparent image.
 
 For headless editing, use `connectedRegion` with `fillRegion` or `extractRegion`. Pass a `Region` to `brushSegment` or `retouch` to clip edits. `newBrushStroke` tracks coverage across drag segments, while `BrushTip` holds diameter in pixels and opacity and hardness from 0 to 1. Use `erase = true` with `brushSegment` to remove alpha.
 

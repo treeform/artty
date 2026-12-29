@@ -1,6 +1,7 @@
 import std/[math, options, os]
 import pixie
 import painting
+from palette import dominantColors
 
 type
   Tool* = enum Brush, Line, Eyedropper, CloneBrush, SmudgeBrush, Select, Eraser, Bucket, Wand, DragTool
@@ -30,6 +31,8 @@ type
     tool*: Tool
     gesture*: Gesture
     ink*: ColorRGBX
+    imageColors*: seq[ColorRGBX]
+    showStandardColors*: bool
     diameter*: int
     path*, notice*: string
     start*, last*, anchor*: Vec2
@@ -53,6 +56,8 @@ const
 proc selection*(e: Editor): Area = e.region.bounds
 
 proc replace*(e: Editor, image: Image, path = "") =
+  e.imageColors = if path.len > 0: image.dominantColors() else: @[]
+  e.showStandardColors = e.imageColors.len == 0
   e.image = image
   e.path = path
   e.region = Region()
