@@ -16,9 +16,9 @@ On Windows, download the executable from [Releases](https://github.com/treeform/
 | Eraser · E | Drag to remove paint to transparency. It shares the brush diameter, opacity, and hardness. |
 | Fill bucket · G | Click a connected region to fill it with the foreground color. |
 | Magic wand · W | Click to select a connected region of similar color. Its outline follows the pixels, including holes. |
-| Line · L | Drag from the first endpoint to the second. Release to commit. |
+| Line · L | Left-click to set the first point. Each following left-click draws a straight segment from the last point. Right-click to end the chain, then left-click to start another. |
 | Eyedropper · I | Click a pixel to pick its color and return to the brush. Click the hex value for a custom color. |
-| Clone · C | Alt-click (Option-click on macOS) to mark the source. Drag elsewhere to copy pixels from that source. |
+| Clone · C | Right-click to sample a source. Left-click elsewhere to stamp it, or hold and drag to clone a stroke. Right-click again to sample a different source. Alt-click (Option-click on macOS) also samples. |
 | Smudge · S | Drag across an edge to pull and blend its colors. |
 | Select · V | Drag a rectangle. Drag inside to move its pixels, or pull the lower-right handle to resize. Release to apply. |
 

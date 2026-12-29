@@ -68,6 +68,21 @@ proc assets*(): AtlasSources =
     result.addSvg(name, glyph(path), vec2(16))
 
 proc fill(sk: Silky, r: Rect, c: ColorRGBX) = sk.drawRect(r.xy, r.wh, c)
+
+proc lineGuide*(sk: Silky, a, b: Vec2) =
+  let delta = b - a
+  if delta.length < 1: return
+  let
+    normal = vec2(-delta.y, delta.x) / delta.length
+    tile = sk.atlas.entries[WhiteTileKey]
+    white = vec2(tile.x.float32 + 1, tile.y.float32 + 1)
+    uvs = [white, white, white]
+  for (halfWidth, color) in [(1.5'f, Paper), (0.5'f, Ink)]:
+    let offset = normal * halfWidth
+    let colors = [color, color, color]
+    sk.drawTriangle([a-offset, b-offset, b+offset], uvs, colors)
+    sk.drawTriangle([b+offset, a+offset, a-offset], uvs, colors)
+
 proc brushRing*(sk: Silky, center: Vec2, radius: float32) =
   ## Keep the brush footprint visible on both light and dark pixels.
   let

@@ -1,4 +1,4 @@
-import std/[math, os, strutils]
+import std/[math, options, os, strutils]
 import pixie, silky
 import painting, editor, controls, capture
 when defined(windows): import winicons
@@ -132,6 +132,7 @@ proc hotkeys(s: Studio) =
   if w.buttonPressed[KeyEscape]:
     if e.floating != nil: e.cancelPaste()
     elif e.gesture != Idle: e.cancel()
+    elif e.lineFrom.isSome: e.lineFrom = none(Vec2)
     else: e.selection = Area()
     return
   if e.gesture != Idle: return
@@ -479,7 +480,10 @@ proc board(s: Studio, active: bool) =
     if panning: sk.cursor = Cursor(kind: ClosedHandCursor)
     elif inside and handDrag: sk.cursor = Cursor(kind: OpenHandCursor)
     elif onSheet: sk.cursor = Cursor(kind: CrosshairCursor)
-    if not panning and e.gesture == Idle and
+    if not panning and not handDrag and inside and sk.buttonPressed[MouseRight] and
+        (onSheet or e.tool == Line):
+      e.secondaryDown(point)
+    elif not panning and e.gesture == Idle and
         (onSheet or (inside and handle)) and sk.buttonPressed[MouseLeft]:
       e.down(point, w.buttonDown[KeyLeftAlt] or w.buttonDown[KeyRightAlt], handle)
     if e.gesture notin {Idle, Pan}:
@@ -502,6 +506,11 @@ proc board(s: Studio, active: bool) =
       sk.drawRect(origin+vec2(x.float32,y.float32)*cell,vec2(cell),rgbx(219,222,225,255))
   if e.refresh: s.upload()
   sk.drawTexture(s.texture,origin,size,pixels)
+  if active and e.tool == Line and e.lineFrom.isSome and not handDrag and not panning:
+    let fromPoint = origin + e.lineFrom.get * scale
+    if onSheet: sk.lineGuide(fromPoint, origin + point * scale)
+    sk.outline(rect(fromPoint - vec2(3), vec2(7)), Paper)
+    sk.outline(rect(fromPoint - vec2(2), vec2(5)), Ink)
   sk.popClipRect()
   let selected = selectionRect()
   s.drawOverlay(selected)
@@ -526,6 +535,8 @@ proc board(s: Studio, active: bool) =
     elif s.hand: "Drag to pan · Scroll to zoom"
     elif e.floating != nil: "Drag to move or resize · Enter to place · Esc to cancel"
     elif e.notice.len > 0: e.notice
+    elif e.tool == Line and e.lineFrom.isSome:
+      "Line  ·  Left-click to extend · Right-click to end"
     elif e.tool == Select and e.selection.w > 0:
       $e.selection.w & " × " & $e.selection.h & " px   ·   Drag to move or pull the corner"
     else: Names[e.tool] & "  ·  " & Directions[e.tool]

@@ -1,4 +1,4 @@
-import std/[os, tempfiles, unittest]
+import std/[options, os, tempfiles, unittest]
 import ../src/artty
 import ../src/artty/editor
 
@@ -63,26 +63,51 @@ suite "Painting library":
     check loadCanvas(dest).data == img.data
 
 suite "Editor gestures":
-  test "line preview is reversible and one stroke is one undo step":
+  test "left clicks extend a line and right click starts a separate chain":
     let e = newEditor()
-    e.replace(newCanvas(20,20))
+    let blank = newCanvas(30,30)
+    e.replace(blank)
     e.changeTool(Line)
-    e.diameter = 2
-    e.down(vec2(2,2),false,false)
-    e.drag(vec2(2,17))
-    e.drag(vec2(17,2))
-    check e.image[2,16] == White
-    e.finish()
-    e.markSaved("test.png")
-    check not e.dirty
+    e.diameter = 1
+    e.ink = red
+    proc click(x, y: int) =
+      e.down(vec2(x.float32+0.5, y.float32+0.5),false,false)
+      e.finish()
+    click(2,2)
+    e.drag(vec2(2.5,17.5))
+    check not e.dirty and not e.canUndo and e.image.data == blank.data
+    click(17,2)
+    click(17,13)
+    check e.image[9,2] == red and e.image[17,8] == red
+    check e.image[9,8] == White
     e.undo()
-    check e.image[6,2] == White and e.dirty
+    check e.lineFrom == some(vec2(17.5,2.5))
+    check e.image[9,2] == red and e.image[17,8] == White
     e.redo()
-    check e.image[6,2] != White and not e.dirty
-    e.down(vec2(1,1),false,false)
-    e.drag(vec2(10,17))
-    e.cancel()
-    check not e.dirty and e.image[10,16] == White
+    check e.lineFrom == some(vec2(17.5,13.5)) and e.image[17,8] == red
+    e.markSaved("test.png")
+    e.secondaryDown(vec2(8.5,20.5))
+    click(3,25)
+    check not e.dirty and e.image[3,25] == White
+    click(15,25)
+    check e.image[10,25] == red and e.image[10,19] == White
+    e.undo()
+    check not e.dirty and e.image[10,25] == White
+
+  test "line and clone keep separate points and new canvases start fresh":
+    let e = newEditor()
+    e.replace(newCanvas(24,24))
+    e.changeTool(CloneBrush)
+    e.secondaryDown(vec2(4.5,7.5))
+    e.changeTool(Line)
+    e.down(vec2(18.5,12.5),false,false)
+    check not e.dirty and e.anchor == vec2(4.5,7.5)
+    e.changeTool(Brush)
+    e.changeTool(Line)
+    check e.lineFrom.isNone
+    e.down(vec2(1.5,1.5),false,false)
+    e.replace(newCanvas(3,3))
+    check e.lineFrom.isNone and not e.hasAnchor
 
   test "select backwards, scale, move, crop, undo":
     let e = newEditor()
@@ -105,7 +130,7 @@ suite "Editor gestures":
     e.undo()
     check e.selection == area(15,10,8,10) and e.image.width == 30
 
-  test "eyedropper and clone source setup":
+  test "clone samples on right click and stamps the sampled pixels on each left click":
     let e = newEditor()
     e.replace(newCanvas(24,24,red))
     e.changeTool(Eyedropper)
@@ -114,8 +139,20 @@ suite "Editor gestures":
     e.changeTool(CloneBrush)
     e.down(vec2(5,5),false,false)
     check e.gesture == Idle and not e.canUndo
-    e.down(vec2(5,5),true,false)
-    check e.anchor == vec2(5,5) and e.hasAnchor
+    e.diameter = 1
+    e.image[5,5] = blue
+    e.secondaryDown(vec2(5.5,5.5))
+    check e.hasAnchor and not e.dirty and not e.canUndo
+    for (x, y) in [(12,8), (17,14)]:
+      e.down(vec2(x.float32+0.5, y.float32+0.5),false,false)
+      e.finish()
+      check e.image[x,y] == blue
+    e.undo()
+    check e.image[17,14] == red and e.image[12,8] == blue
+    e.secondaryDown(vec2(2.5,2.5))
+    e.down(vec2(12.5,8.5),false,false)
+    e.finish()
+    check e.image[12,8] == red
 
 suite "Brushes, selections and clipboard operations":
   test "opacity is per stroke and erasing attenuates premultiplied color":
@@ -169,9 +206,10 @@ suite "Brushes, selections and clipboard operations":
       e.selection = area(6,4,11,8)
       e.changeTool(tool)
       e.diameter = 10
-      if tool == CloneBrush: e.down(vec2(16.5,8.5),true,false)
+      if tool == CloneBrush: e.secondaryDown(vec2(16.5,8.5))
       e.down(vec2(1.5,8.5),false,false)
-      e.drag(vec2(21.5,8.5))
+      if tool == Line: e.down(vec2(21.5,8.5),false,false)
+      else: e.drag(vec2(21.5,8.5))
       e.finish()
       check e.selection == area(6,4,11,8)
       check e.image.data != before.data

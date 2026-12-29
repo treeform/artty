@@ -1,4 +1,4 @@
-import std/[math, os]
+import std/[math, options, os]
 import pixie
 import painting
 
@@ -8,6 +8,7 @@ type
   Snapshot = object
     image: Image
     region: Region
+    lineFrom: Option[Vec2]
     version: int
   Editor* = ref object
     image*: Image
@@ -24,6 +25,7 @@ type
     path*, notice*: string
     start*, last*, anchor*: Vec2
     hasAnchor*: bool
+    lineFrom*: Option[Vec2]
     before: Snapshot
     undoStack, redoStack: seq[Snapshot]
     version, savedVersion, serial: int
@@ -33,8 +35,8 @@ const
   Names*: array[Tool, string] = ["Brush", "Line", "Eyedropper", "Clone", "Smudge", "Select", "Eraser", "Fill bucket", "Magic wand"]
   Shortcuts*: array[Tool, string] = ["B", "L", "I", "C", "S", "V", "E", "G", "W"]
   Directions*: array[Tool, string] = [
-    "Drag to paint", "Drag between two points", "Click a pixel to pick its color",
-    "Alt-click a source, then drag to clone", "Drag through color to blend it",
+    "Drag to paint", "Left-click to start a line", "Click a pixel to pick its color",
+    "Right-click a source, then left-click or drag to clone", "Drag through color to blend it",
     "Drag a rectangle, then move it or resize its corner", "Drag to erase to transparency",
     "Click to fill connected colors", "Click to select connected colors"]
 
@@ -54,6 +56,7 @@ proc replace*(e: Editor, image: Image, path = "") =
   e.undoStack.setLen(0)
   e.redoStack.setLen(0)
   e.hasAnchor = false
+  e.lineFrom = none(Vec2)
   e.version = 0
   e.savedVersion = 0
   e.refresh = true
@@ -73,12 +76,13 @@ proc canUndo*(e: Editor): bool = e.undoStack.len > 0
 proc canRedo*(e: Editor): bool = e.redoStack.len > 0
 
 proc snapshot(e: Editor): Snapshot =
-  Snapshot(image: e.image, region: e.region, version: e.version)
+  Snapshot(image: e.image, region: e.region, version: e.version, lineFrom: e.lineFrom)
 
 proc restore(e: Editor, s: Snapshot) =
   e.image = s.image
   e.region = s.region
   e.version = s.version
+  if e.lineFrom.isSome: e.lineFrom = s.lineFrom
   e.refresh = true
 
 proc commit(e: Editor, old: Snapshot) =
@@ -128,6 +132,7 @@ proc startPaste*(e: Editor, piece: Image) =
   e.commitPaste()
   e.pasteStart = e.snapshot
   e.previousTool = e.tool
+  e.lineFrom = none(Vec2)
   let
     scale = min(1'f,min(e.image.width.float32/piece.width.float32,
       e.image.height.float32/piece.height.float32))
@@ -181,11 +186,13 @@ proc setFrame*(e: Editor, frame: Area) =
   e.image = e.image.reframe(frame)
   e.selection = Area()
   e.hasAnchor = false
+  e.lineFrom = none(Vec2)
   e.commit(old)
 
 proc changeTool*(e: Editor, tool: Tool) =
   e.cancel()
   e.commitPaste()
+  if e.tool != tool: e.lineFrom = none(Vec2)
   e.tool = tool
   e.notice = ""
 
@@ -198,6 +205,17 @@ proc applySegment(e: Editor, a,b: Vec2) =
   of CloneBrush, SmudgeBrush:
     e.image.retouch(a,b,e.diameter,if e.tool == CloneBrush: Clone else: Smudge,
       e.before.image,e.anchor-e.start,e.region,tip.opacity,tip.hardness,e.stroke)
+  else: discard
+
+proc secondaryDown*(e: Editor, p: Vec2) =
+  if e.gesture != Idle: return
+  case e.tool
+  of CloneBrush:
+    e.anchor = p
+    e.hasAnchor = true
+    e.notice = ""
+  of Line:
+    e.lineFrom = none(Vec2)
   else: discard
 
 proc down*(e: Editor, p: Vec2, alt, handle: bool) =
@@ -229,10 +247,16 @@ proc down*(e: Editor, p: Vec2, alt, handle: bool) =
     e.ink = e.image[x, y]
     e.changeTool(Brush)
   elif e.tool == CloneBrush and alt:
-    e.anchor = p
-    e.hasAnchor = true
+    e.secondaryDown(p)
   elif e.tool == CloneBrush and not e.hasAnchor:
-    e.notice = "Alt-click the pixels you want to copy first."
+    e.notice = "Right-click the pixels you want to copy first."
+  elif e.tool == Line:
+    if e.lineFrom.isSome and e.lineFrom.get != p:
+      let old = e.snapshot
+      e.image = e.image.copy()
+      e.applySegment(e.lineFrom.get, p)
+      if old.image.data != e.image.data: e.commit(old)
+    e.lineFrom = some(p)
   else:
     e.before = e.snapshot
     e.image = e.image.copy()
@@ -258,11 +282,7 @@ proc drag*(e: Editor, p: Vec2) =
     e.region.bounds = area(r.x, r.y, clamp(r.w + x - sx, 1, e.image.width - r.x),
       clamp(r.h + y - sy, 1, e.image.height - r.y))
   of Stroke:
-    if e.tool == Line:
-      e.image = e.before.image.copy()
-      e.applySegment(e.start,p)
-    else:
-      e.applySegment(e.last,p)
+    e.applySegment(e.last,p)
     e.refresh = true
   else: discard
   e.last = p
