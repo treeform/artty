@@ -22,6 +22,8 @@ proc colorFamily*(c: ColorRGBX): ColorFamily =
 proc sortKey(c: ColorRGBX): tuple[family: ColorFamily, light, r, g, b: int] =
   (c.colorFamily, 299*c.r.int + 587*c.g.int + 114*c.b.int, c.r.int, c.g.int, c.b.int)
 
+proc compareSwatches*(a, b: ColorRGBX): int = cmp(a.sortKey, b.sortKey)
+
 proc opaque(pixel: ColorRGBX): ColorRGBX {.inline.} =
   if pixel.a == 255: return pixel
   let c = pixel.rgba
@@ -109,4 +111,4 @@ proc dominantColors*(image: Image): seq[ColorRGBX] =
       result.add(color)
       for key in occupied:
         bins[key].nearest = min(bins[key].nearest, distance(bins[key].sample, color))
-  result.sort(proc(a, b: ColorRGBX): int = cmp(a.sortKey, b.sortKey))
+  result.sort(compareSwatches)

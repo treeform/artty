@@ -36,7 +36,7 @@ Press **Enter** to place the floating selection or **Esc** to return it to its o
 
 Opening an image fills the bottom palette with up to 40 colors from its visible pixels. Artwork with 40 or fewer colors keeps every shade. For photos and textured images, Artty picks common colors and distinct accents. Neutrals come first, then hue families from red through pink, each ordered dark to light. The swatches stay in place as you paint.
 
-Click a swatch to paint with it. A check marks the active color, and hovering shows its name or hue family and hex value. Click the foreground color at the left to enter a custom hex color. **View → Use Standard Colors** brings back the 40 presets, and **View → Use Image Colors** restores the extracted swatches. New canvases and fully transparent images start with the standard palette.
+Click a square in the single-row palette to paint with that color. A check marks the active color, and hovering shows its name or hue family and hex value. In a narrow window, use the arrows or scroll over the palette to reach more colors. Click the foreground color at the left to enter a custom hex color. **View → Use Standard Colors** brings back the 40 presets in the same hue and shade order. **View → Use Image Colors** restores the extracted swatches. New canvases and fully transparent images start with the standard palette.
 
 The top strip holds the painting tools and brush settings. Hover over a tool icon to see its name and shortcut in the status bar. File, Edit, Image, and View open command menus. Use the arrow keys to navigate an open menu, Enter to choose, or Escape to dismiss.
 

@@ -1,8 +1,8 @@
-import std/[math, options, os, strutils]
+import std/[algorithm, math, options, os, strutils]
 import pixie, silky
 from silky/frames import frameMilliseconds
 import painting, editor, controls, capture, selectionoutline
-from palette import colorFamily
+from palette import colorFamily, compareSwatches
 when defined(windows): import winicons
 elif defined(macosx): import macicons
 
@@ -31,6 +31,7 @@ type
     outlineRect, outlineView: Rect
     dimensions: IVec2
     tipDrag, tipFocus: int
+    firstSwatch: int
     fields: array[2,string]
     message, dropped: string
     menu: AppMenu
@@ -91,7 +92,9 @@ proc dispatch(s: Studio, cmd: Command, confirmed = false) =
     of SelectAll: e.selectAll()
     of ChooseHand: e.changeTool(HandTool)
     of TogglePalette:
-      if e.imageColors.len > 0: e.showStandardColors = not e.showStandardColors
+      if e.imageColors.len > 0:
+        e.showStandardColors = not e.showStandardColors
+        s.firstSwatch = 0
     of ZoomIn: s.zoomAt(ZoomStep, vec2(0))
     of ZoomOut: s.zoomAt(1 / ZoomStep, vec2(0))
     of FitView: s.resetView()
@@ -105,6 +108,7 @@ proc dispatch(s: Studio, cmd: Command, confirmed = false) =
           extensions: "*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.qoi;*.ppm;*.webp")])
       if path.len > 0:
         e.replace(loadCanvas(path), path)
+        s.firstSwatch = 0
         s.resetView()
     of Save, SaveAs:
       var path = e.path
@@ -351,33 +355,53 @@ proc toolbar(s: Studio, active: bool) =
     s.icon(rect(canvasX,settingsY+5,29,29),"canvas",ResizeCanvas,active)
     s.icon(rect(canvasX+30,settingsY+5,29,29),"crop",CropSelection,active)
 
-let standardColors = block:
-  var colors: array[Palette.len, ColorRGBX]
-  for i, entry in Palette: colors[i] = parseHtmlHex(entry[1]).rgbx
-  colors
+type Preset = tuple[name: string, color: ColorRGBX]
+
+let presets = block:
+  var entries: array[Palette.len, Preset]
+  for i, entry in Palette: entries[i] = (entry[0], parseHtmlHex(entry[1]).rgbx)
+  entries.sort(proc(a,b: Preset): int = compareSwatches(a.color,b.color))
+  entries
 
 proc markColor(color: ColorRGBX): ColorRGBX =
   if 299*color.r.int + 587*color.g.int + 114*color.b.int >= 145000: Stage else: White
 
-proc paletteDock(s: Studio, layout: PaletteLayout, colors: openArray[ColorRGBX], active: bool) =
+proc paletteDock(s: Studio, layout: PaletteLayout, count: int, active: bool) =
   let sk = s.sk
   let e = s.e
   sk.drawRect(layout.panel.xy,layout.panel.wh,Paper)
   sk.drawRect(layout.panel.xy,vec2(layout.panel.w,1/sk.uiScale),Edge)
-  for i, color in colors:
+  let lastStart = count - layout.visibleCount
+  s.firstSwatch = clamp(s.firstSwatch, 0, lastStart)
+  if lastStart > 0:
+    let scroll = s.window.scrollDelta
+    if active and sk.mousePos.overlaps(layout.panel):
+      let delta = if scroll.x != 0: scroll.x else: -scroll.y
+      if delta != 0:
+        s.firstSwatch = clamp(s.firstSwatch + (if delta > 0: 1 else: -1), 0, lastStart)
+    if sk.button(layout.previous, "‹", Quiet, s.firstSwatch > 0, active):
+      s.firstSwatch = max(0, s.firstSwatch-layout.visibleCount)
+    if sk.button(layout.next, "›", Quiet, s.firstSwatch < lastStart, active):
+      s.firstSwatch = min(lastStart, s.firstSwatch+layout.visibleCount)
+    if active and sk.mousePos.overlaps(layout.previous): s.hint = "Previous colors"
+    if active and sk.mousePos.overlaps(layout.next): s.hint = "Next colors"
+  var selected = -1
+  for slot in 0..<layout.visibleCount:
     let
-      r = layout.swatchRect(i)
+      i = s.firstSwatch + slot
+      color = if e.showStandardColors: presets[i].color else: e.imageColors[i]
+      r = layout.swatchRect(slot)
       local = sk.mousePos - r.xy
       hover = active and local.x >= 0 and local.x < r.w and local.y >= 0 and local.y < r.h
     if hover:
-      s.hint = if e.showStandardColors: Palette[i][0] & "  " & Palette[i][1]
-               else: $color.colorFamily & "  " & color.color.toHtmlHex
+      let name = if e.showStandardColors: presets[i].name else: $color.colorFamily
+      s.hint = name & "  " & color.color.toHtmlHex
       sk.cursor = Cursor(kind: PointerCursor)
       if sk.buttonPressed[MouseLeft]: e.ink = color
+    if color == e.ink: selected = slot
     sk.drawRect(r.xy,r.wh,color)
     if hover:
       sk.outline(rect(r.xy+vec2(1),r.wh-vec2(2)),markColor(color))
-  let selected = colors.find(e.ink)
   if selected >= 0:
     let r = layout.swatchRect(selected)
     sk.outline(rect(r.xy+vec2(1),r.wh-vec2(2)),markColor(e.ink))
@@ -716,6 +740,7 @@ proc dialog(s: Studio) =
             s.frameCanvas(area(0,0,width,height))
           else:
             s.e.replace(newCanvas(width,height))
+            s.firstSwatch = 0
             s.resetView()
         s.closePanel()
       except ValueError:
@@ -744,11 +769,11 @@ proc draw(s: Studio) =
   let menuCaptured = s.menuBar(closed and s.e.gesture == Idle and not s.sizing)
   if not menuCaptured: s.hotkeys()
   s.toolbar(closed and not menuCaptured and s.e.gesture == Idle)
-  let palette = paletteLayout(sk.size,sk.uiScale,if s.e.showStandardColors: 0 else: s.e.imageColors.len)
+  let count = if s.e.showStandardColors: presets.len else: s.e.imageColors.len
+  let palette = paletteLayout(sk.size,sk.uiScale,count)
   let active = closed and s.panel == Closed and not menuCaptured and not s.sizing
   let paletteActive = active and s.e.gesture == Idle
-  if s.e.showStandardColors: s.paletteDock(palette,standardColors,paletteActive)
-  else: s.paletteDock(palette,s.e.imageColors,paletteActive)
+  s.paletteDock(palette,count,paletteActive)
   s.board(active and s.panel == Closed, palette.panel.y)
   if not closed: s.dialog()
   sk.endUi()
