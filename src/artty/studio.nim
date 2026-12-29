@@ -320,7 +320,6 @@ proc toolbar(s: Studio, active: bool) =
     if sk.toolTile(r,tool,e.tool,active,not s.hand): s.chooseTool(tool)
   let
     narrow = width < 420
-    compact = height > Bar
     settingsX = if narrow: 10'f else: 263'f
     settingsY = if narrow: Header+Bar else: Header
     matching = e.tool in {Wand,Bucket}
@@ -354,41 +353,65 @@ proc toolbar(s: Studio, active: bool) =
     else: e.diameter = 1 + round(t*t*(MaxBrush-1).float32).int
     if not sk.buttonDown[MouseLeft]: s.sizing = false
 
+  let canvasX = settingsX + 153
+  if width >= canvasX+66:
+    sk.drawRect(vec2(canvasX-6,settingsY+7),vec2(1,25),Edge)
+    s.icon(rect(canvasX,settingsY+5,29,29),"canvas",ResizeCanvas,active)
+    s.icon(rect(canvasX+30,settingsY+5,29,29),"crop",CropSelection,active)
+
+let swatchColors = block:
+  var colors: array[Palette.len, ColorRGBX]
+  for i, entry in Palette: colors[i] = parseHtmlHex(entry[1]).rgbx
+  colors
+
+proc markColor(color: ColorRGBX): ColorRGBX =
+  if 299*color.r.int + 587*color.g.int + 114*color.b.int >= 145000: Stage else: White
+
+proc paletteDock(s: Studio, layout: PaletteLayout, active: bool) =
+  let sk = s.sk
+  let e = s.e
+  sk.drawRect(layout.panel.xy,layout.panel.wh,Paper)
+  sk.drawRect(layout.panel.xy,vec2(layout.panel.w,1/sk.uiScale),Edge)
+  for i, entry in Palette:
+    let
+      r = layout.swatchRect(i)
+      color = swatchColors[i]
+      local = sk.mousePos - r.xy
+      hover = active and local.x >= 0 and local.x < r.w and local.y >= 0 and local.y < r.h
+    if hover:
+      s.hint = entry[0] & "  " & entry[1]
+      sk.cursor = Cursor(kind: PointerCursor)
+      if sk.buttonPressed[MouseLeft]: e.ink = color
+    sk.drawRect(r.xy,r.wh,color)
+    if hover:
+      sk.outline(rect(r.xy+vec2(1),r.wh-vec2(2)),markColor(color))
+  let selected = swatchColors.find(e.ink)
+  if selected >= 0:
+    let r = layout.swatchRect(selected)
+    sk.outline(rect(r.xy+vec2(1),r.wh-vec2(2)),markColor(e.ink))
+    sk.drawImage("selected-color",floor(r.xy+(r.wh-vec2(16))/2),markColor(e.ink))
   let
-    x = if compact: 6'f else: 418'f
-    y = Header+height-Bar
-    chip = rect(x,y+5,76,30)
+    chip = layout.foreground
     hex = e.ink.color.toHtmlHex
-    origin = vec2(x+82,y+4)
-  if not compact: sk.drawRect(vec2(x-8,y+7),vec2(1,25),Edge)
-  let hoverChip = active and sk.mousePos.overlaps(chip)
-  if hoverChip:
+    side = min(40'f, min(chip.w,chip.h))
+    tile = rect(floor(vec2(chip.x,chip.y+(chip.h-side)/2)),vec2(side))
+    hover = active and sk.mousePos.overlaps(chip)
+  if hover:
     sk.drawRect(chip.xy,chip.wh,Wash)
+    s.hint = "Edit foreground color  " & hex
     sk.cursor = Cursor(kind: PointerCursor)
-    s.hint = "Edit foreground color"
     if sk.buttonPressed[MouseLeft]:
       s.fields[0] = hex
       s.panel = InkColor
       s.message = ""
-  sk.drawRect(chip.xy+vec2(2,7),vec2(16),e.ink)
-  sk.outline(rect(chip.xy+vec2(1,6),vec2(18)),Muted)
-  sk.label(rect(x+23,y,53,Bar),hex,Ink,"Small")
-  for i, value in Palette:
-    let
-      r = swatchRect(origin,i,sk.uiScale)
-      color = parseHtmlHex(value).rgbx
-    sk.drawRect(r.xy,r.wh,color)
-    if hex == value:
-      let markColor = if color.r.int+color.g.int+color.b.int > 410: Stage else: White
-      sk.drawRect(r.xy+vec2(3,3),vec2(4),markColor)
-    if active and sk.mousePos.overlaps(r):
-      s.hint = value
-      sk.cursor = Cursor(kind: PointerCursor)
-      if sk.buttonPressed[MouseLeft]: e.ink = color
-  if not compact and width >= 752:
-    sk.drawRect(vec2(x+259,y+7),vec2(1,25),Edge)
-    s.icon(rect(x+266,y+5,29,29),"canvas",ResizeCanvas,active)
-    s.icon(rect(x+296,y+5,29,29),"crop",CropSelection,active)
+  sk.drawRect(tile.xy,tile.wh,e.ink)
+  sk.outline(tile,if hover: Ink else: Muted)
+  sk.drawImage("edit-color", tile.xy+tile.wh-vec2(19),markColor(e.ink))
+  if chip.w > side+65:
+    let labelX = tile.x+side+8
+    let labelY = chip.y+chip.h/2
+    sk.label(rect(labelX,labelY-18,chip.w-side-8,17),"Foreground",Muted,"Small")
+    sk.label(rect(labelX,labelY,chip.w-side-8,19),hex,Ink)
 
 proc upload(s: Studio) =
   let img = s.e.image
@@ -459,13 +482,13 @@ proc navigation(s: Studio, fit: float32, active: bool) =
   elif plus or w.buttonPressed[KeyEqual] or w.buttonPressed[NumpadAdd]: s.zoomAt(ZoomStep, vec2(0))
   elif minus or w.buttonPressed[KeyMinus] or w.buttonPressed[NumpadSubtract]: s.zoomAt(1/ZoomStep, vec2(0))
 
-proc board(s: Studio, active: bool) =
+proc board(s: Studio, active: bool, paletteTop: float32) =
   let
     sk = s.sk
     w = s.window
     e = s.e
     topEdge = Header + barHeight(sk.size.x)
-    board = rect(0, topEdge, max(1'f,sk.size.x), max(1'f,sk.size.y-topEdge-Footer))
+    board = rect(0, topEdge, max(1'f,sk.size.x), max(1'f,paletteTop-topEdge))
     inside = sk.mousePos.overlaps(board)
     pixels = vec2(e.image.width.float32,e.image.height.float32)
     fit = max(0.001'f,min((board.w-20)/pixels.x,(board.h-20)/pixels.y))
@@ -575,7 +598,9 @@ proc board(s: Studio, active: bool) =
       not handDrag and not panning:
     sk.brushRing(sk.mousePos, e.diameter.float32 * scale / 2)
   sk.popClipRect()
-  sk.label(rect(8,foot,max(0'f,min(109'f, sk.size.x-NavWidth-12)),Footer), $e.image.width & " × " & $e.image.height & " px", Muted,"Small")
+  let showDimensions = sk.size.x >= 500 or s.hint.len == 0
+  if showDimensions:
+    sk.label(rect(8,foot,max(0'f,min(109'f, sk.size.x-NavWidth-12)),Footer), $e.image.width & " × " & $e.image.height & " px", Muted,"Small")
   let msg = if s.hint.len > 0: s.hint
     elif s.hand: "Drag to pan · Scroll to zoom"
     elif e.hasFloating: "Floating selection · Enter to place · Esc to cancel"
@@ -586,7 +611,8 @@ proc board(s: Studio, active: bool) =
     elif e.tool == Select and e.selection.w > 0:
       $e.selection.w & " × " & $e.selection.h & " px   ·   Drag to move or pull the corner"
     else: Names[e.tool] & "  ·  " & Directions[e.tool]
-  sk.label(rect(126,foot,max(0'f,sk.size.x-NavWidth-136),Footer),msg,Muted,"Small")
+  let messageX = if showDimensions: 126'f else: 8'f
+  sk.label(rect(messageX,foot,max(0'f,sk.size.x-NavWidth-messageX-10),Footer),msg,Muted,"Small")
 
 proc closePanel(s: Studio) =
   s.panel = Closed
@@ -725,7 +751,10 @@ proc draw(s: Studio) =
   let menuCaptured = s.menuBar(closed and s.e.gesture == Idle and not s.sizing)
   if not menuCaptured: s.hotkeys()
   s.toolbar(closed and not menuCaptured and s.e.gesture == Idle)
-  s.board(closed and s.panel == Closed and not menuCaptured and not s.sizing)
+  let palette = paletteLayout(sk.size,sk.uiScale)
+  let active = closed and s.panel == Closed and not menuCaptured and not s.sizing
+  s.paletteDock(palette,active and s.e.gesture == Idle)
+  s.board(active and s.panel == Closed, palette.panel.y)
   if not closed: s.dialog()
   sk.endUi()
   s.window.title = dirtyTitle(s.e) & " — Artty"

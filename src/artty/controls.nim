@@ -12,23 +12,64 @@ const
   Mint* = rgbx(51, 77, 72, 255)
   Stage* = rgbx(23, 26, 32, 255)
   Orange* = rgbx(253, 164, 114, 255)
-  Palette* = ["#2A3A37", "#000000", "#A2B29C", "#D2DFC0", "#FFFFFF",
-    "#A74932", "#D96A46", "#E7A960", "#EBCD75", "#EAC2AD",
-    "#373B59", "#4B788C", "#85ABB0", "#AE8B9D", "#CFC4D5"]
+  Palette* = [
+    ("Black", "#000000"), ("Graphite", "#525252"), ("Slate", "#373B59"), ("Umber", "#644431"),
+    ("Brick", "#A74932"), ("Crimson", "#B62D48"), ("Red", "#FF2E2E"), ("Terracotta", "#D96A46"),
+    ("Orange", "#F38923"), ("Yellow", "#FFD52F"), ("Olive", "#848B37"), ("Leaf", "#57A541"),
+    ("Green", "#17864D"), ("Pine", "#2A3A37"), ("Teal", "#087F80"), ("Cyan", "#0DA5CA"),
+    ("Steel blue", "#4B788C"), ("Blue", "#275DCF"), ("Violet", "#6945A5"), ("Magenta", "#BA3988"),
+    ("White", "#FFFFFF"), ("Silver", "#B8B8B8"), ("Lilac gray", "#CFC4D5"), ("Sand", "#C5A486"),
+    ("Peach", "#EAC2AD"), ("Rose", "#EDA3B2"), ("Salmon", "#FF9384"), ("Apricot", "#F8B18A"),
+    ("Amber", "#E7A960"), ("Wheat", "#EBCD75"), ("Pistachio", "#D2DFC0"), ("Lime", "#B2DD93"),
+    ("Mint", "#8ACBA0"), ("Sage", "#A2B29C"), ("Sea glass", "#85ABB0"), ("Ice", "#A1E4ED"),
+    ("Mist", "#ACCEDC"), ("Sky", "#9FBDF4"), ("Lavender", "#BDA8E4"), ("Mauve", "#AE8B9D")]
   Header* = 30'f
   Bar* = 40'f
   Footer* = 26'f
 
 proc barHeight*(width: float32): float32 =
-  if width < 420: Bar * 3 elif width < 680: Bar * 2 else: Bar
+  if width < 420: Bar * 2 else: Bar
 
-proc swatchRect*(origin: Vec2, index: int, scale: float32): Rect =
-  ## Lay out the palette in device pixels so fractional DPI keeps a 1 px gutter.
+type PaletteLayout* = object
+  panel*, foreground*: Rect
+  columns, gridX, gridY, gridWidth, rowHeight: int
+  scale: float32
+
+proc paletteLayout*(size: Vec2, scale: float32): PaletteLayout =
+  ## Align the dock to physical pixels, including its one-pixel gutters.
+  const pairs = Palette.len div 2
   let
-    cell = floor(vec2(20, 15) * scale + vec2(0.5))
-    grid = floor(origin * scale + vec2(0.5))
-    pos = grid + vec2((index mod 8).float32, (index div 8).float32) * (cell + vec2(1))
-  rect(pos / scale, cell / scale)
+    columns = if size.x >= 640: pairs else: pairs div 2
+    rows = Palette.len div columns
+    pad = max(1, round(6 * scale).int)
+    gridX = round((if size.x >= 500: 135'f else: 52'f) * scale).int
+    width = round(size.x * scale).int
+    bottom = round((size.y - Footer) * scale).int
+    ideal = if rows == 2: 30'f else: 24'f
+    rowHeight = max(1, floor(min(ideal, size.y * 0.28 / rows.float32) * scale).int)
+    gridHeight = rows * rowHeight + rows - 1
+    height = gridHeight + 2 * pad + 1
+    gridY = bottom - height + 1 + pad
+  result = PaletteLayout(
+    panel: rect(0, (bottom-height).float32/scale, size.x, height.float32/scale),
+    foreground: rect(pad.float32/scale, gridY.float32/scale,
+      (gridX-2*pad).float32/scale, gridHeight.float32/scale),
+    columns: columns, gridX: gridX, gridY: gridY,
+    gridWidth: max(0,width-gridX-pad), rowHeight: rowHeight, scale: scale)
+
+proc swatchRect*(layout: PaletteLayout, index: int): Rect =
+  const pairs = Palette.len div 2
+  let
+    hue = index mod pairs
+    col = hue mod layout.columns
+    row = (hue div layout.columns) * 2 + index div pairs
+    # Split remaining pixels evenly while keeping each light/dark pair aligned.
+    pitch = layout.gridWidth + 1
+    left = col * pitch div layout.columns
+    right = (col + 1) * pitch div layout.columns - 1
+  rect((layout.gridX+left).float32/layout.scale,
+    (layout.gridY+row*(layout.rowHeight+1)).float32/layout.scale,
+    max(0,right-left).float32/layout.scale, layout.rowHeight.float32/layout.scale)
 
 proc assets*(): AtlasSources =
   result = newAtlasSources(1024, 2)
@@ -54,6 +95,8 @@ proc assets*(): AtlasSources =
   for tool in Brush..Wand:
     result.addSvg($tool, glyph(paths[tool.ord]), vec2(18))
   for (name, path) in [
+    ("selected-color", "M4 12L9 17L20 6"),
+    ("edit-color", "M4 16L15 5L19 9L8 20L3 21Z M13 7L17 11"),
     ("chevron", "M7 10L12 15L17 10"),
     ("save", "M4 3H17L21 7V21H3V3Z M7 3V10H16V3 M7 21V14H17V21"),
     ("undo", "M8 4L3 9L8 14 M4 9H14C23 9 23 20 14 20H10"),

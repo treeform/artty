@@ -17,7 +17,7 @@ On Windows, download the executable from [Releases](https://github.com/treeform/
 | Fill bucket · G | Click a connected region to fill it with the foreground color. |
 | Magic wand · W | Click to select a connected region of similar color. Its outline follows the pixels, including holes. |
 | Line · L | Left-click to set the first point. Each following left-click draws a straight segment from the last point. Right-click to end the chain, then left-click to start another. |
-| Eyedropper · I | Click a pixel to pick its color and return to the brush. Click the hex value for a custom color. |
+| Eyedropper · I | Click a pixel to pick its color and return to the brush. |
 | Clone · C | Right-click to sample a source. Left-click elsewhere to stamp it, or hold and drag to clone a stroke. Right-click again to sample a different source. Alt-click (Option-click on macOS) also samples. |
 | Smudge · S | Drag across an edge to pull and blend its colors. |
 | Select · V | Drag a rectangle. Drag inside to move its pixels, or pull the lower-right handle to resize. |
@@ -33,7 +33,9 @@ Press **Enter** to place the floating selection or **Esc** to return it to its o
 
 **Edit → Cut, Copy, Paste** uses the system image clipboard (Ctrl+X/C/V, or Command on macOS). Copy or cut uses the floating pixels, the selected area, or the whole image when there is no selection. A paste uses the same floating selection controls. Large pastes start scaled to fit the canvas.
 
-The top strip groups the painting tools, brush diameter, and color palette. Hover over a tool icon to see its name and shortcut in the status bar. File, Edit, Image, and View open command menus. Use the arrow keys to navigate an open menu, Enter to choose, or Escape to dismiss.
+The bottom palette holds 40 swatches with lighter shades below their partners. Click a swatch to paint with it. A check marks the active preset, and hovering shows its name and hex value in the status bar. Click the foreground color at the left to enter a custom hex color.
+
+The top strip holds the painting tools and brush settings. Hover over a tool icon to see its name and shortcut in the status bar. File, Edit, Image, and View open command menus. Use the arrow keys to navigate an open menu, Enter to choose, or Escape to dismiss.
 
 Use **Crop Selection** to crop to the selection bounds. Enter also crops a rectangle with the Select tool active. **Canvas size** changes the canvas bounds from the upper left. Expansion and moving a selection expose transparent pixels, shown as a checkerboard. Start a new canvas for a white background.
 
