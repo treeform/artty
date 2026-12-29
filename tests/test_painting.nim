@@ -183,6 +183,89 @@ suite "Selection outlines":
     check single.image.width == 1 and single.image.height == 1 and single.image[0,0].a == 255
 
 suite "Editor gestures":
+  test "native title uses the opened or saved path and shortens the home directory":
+    let e = newEditor()
+    check e.windowTitle == "Artty"
+    let file = "Paintings" / "Coast 2.png"
+    let home = getHomeDir().normalizedPath()
+    if home.isAbsolute and not home.isRootDir:
+      e.markSaved(home / file)
+      check e.windowTitle == "Artty " & ("~" / file)
+      e.markSaved((home & "-other") / file)
+      check e.windowTitle == "Artty " & e.path
+    e.markSaved("other.png")
+    let fromRelative = e.windowTitle
+    e.markSaved(absolutePath("other.png"))
+    check e.windowTitle == fromRelative
+    e.replace(newCanvas(1,1))
+    check e.windowTitle == "Artty"
+
+  test "wand distance expands and contracts around the original color at each zoom":
+    let e = newEditor()
+    let img = newCanvas(5,1)
+    for x, v in [40,41,47,56,255]: img[x,0] = rgbx(v.uint8,0,0,255)
+    e.replace(img)
+    e.changeTool(Wand)
+    let seed = vec2(0.5,0.5)
+    for zoom in [0.5'f,1'f,4'f]:
+      e.down(seed,false,NoHandle)
+      check e.wandTolerance == 1 and e.selection == area(0,0,2,1)
+      e.drag(seed + vec2(0,-6/zoom), zoom)
+      check e.wandTolerance == 7 and e.selection == area(0,0,3,1)
+      e.drag(seed + vec2(300/zoom,0), zoom)
+      check e.wandTolerance == 255 and e.selection == area(0,0,5,1)
+      e.drag(seed + vec2(9/zoom,12/zoom), zoom)
+      check e.wandTolerance == 16 and e.selection == area(0,0,4,1)
+      e.drag(seed, zoom)
+      e.finish()
+      check e.selection == area(0,0,2,1) and not e.dirty and e.tolerance == 24
+
+  test "shift combines wand islands and boxes without filling holes or accumulating drag previews":
+    let e = newEditor()
+    let img = newCanvas(14,8,blue)
+    for y in 1..4:
+      for x in 1..4: img[x,y] = red
+    img[2,2] = blue
+    img[8,1] = red
+    img[9,1] = rgbx(250,0,0,255)
+    e.replace(img)
+    e.changeTool(Wand)
+    e.down(vec2(1,1),false,false)
+    e.finish()
+    let island = e.region
+    e.down(vec2(8,1),false,NoHandle,shift=true)
+    e.drag(vec2(8,5))
+    check e.region.contains(1,1) and e.region.contains(9,1)
+    e.drag(vec2(8,1))
+    e.finish()
+    check e.region.contains(8,1) and not e.region.contains(9,1)
+    check not e.region.contains(2,2) and not e.region.contains(6,1)
+    let both = e.region
+    e.down(vec2(2,2),false,NoHandle,shift=true)
+    e.cancel()
+    check e.region == both
+    e.changeTool(Select)
+    e.down(vec2(9,4),false,ResizeHandle,shift=true)
+    e.drag(vec2(12,7))
+    e.drag(vec2(10,5))
+    e.finish()
+    check e.region.contains(10,5) and not e.region.contains(12,7)
+    check e.region.contains(8,1) and not e.region.contains(2,2)
+    check not e.dirty and not e.canUndo
+    let combined = e.region
+    e.changeTool(DragTool)
+    e.down(vec2(8,1),false,NoHandle)
+    e.drag(vec2(9,2))
+    e.finish()
+    check e.region.contains(2,2) and e.region.contains(9,2) and e.region.contains(11,6)
+    check not e.region.contains(3,3)
+    e.cancelFloating()
+    check e.region == combined and e.image.data == img.data
+    e.changeTool(Wand)
+    e.down(vec2(1,1),false,false)
+    e.finish()
+    check e.selection == island.bounds and not e.region.contains(8,1)
+
   test "releasing and picking up a selection restores every intermediate background":
     let e = newEditor()
     let img = newCanvas(20,10,blue)
@@ -308,6 +391,7 @@ suite "Editor gestures":
     e.replace(img)
     e.changeTool(Wand)
     e.down(vec2(2.5,2.5),false,false)
+    e.finish()
     e.changeTool(DragTool)
     e.down(vec2(4.5,4.5),false,false)
     check e.gesture == Idle
@@ -544,8 +628,9 @@ suite "Brushes, selections and clipboard operations":
     img[0,1] = rgbx(240,0,0,240)
     e.replace(img)
     e.changeTool(Wand)
-    e.tolerance = 5
     e.down(vec2(1.5,1.5),false,false)
+    e.drag(vec2(5.5,1.5))
+    e.finish()
     check not e.dirty
     check e.selection == area(1,1,2,2)
     check e.region.contains(2,1) and e.region.contains(1,2)
@@ -573,6 +658,7 @@ suite "Brushes, selections and clipboard operations":
     e.image[1,1] = blue
     e.changeTool(Wand)
     e.down(vec2(0,0),false,false)
+    e.finish()
     check e.copyPixels()[1,1] == Clear
     e.clearPixels()
     check e.image[1,1] == blue and e.image[1,0] == Clear

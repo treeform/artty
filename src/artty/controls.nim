@@ -114,8 +114,6 @@ proc assets*(): AtlasSources =
     ("selected-color", "M4 12L9 17L20 6"),
     ("edit-color", "M4 16L15 5L19 9L8 20L3 21Z M13 7L17 11"),
     ("chevron", "M7 10L12 15L17 10"),
-    ("undo", "M8 4L3 9L8 14 M4 9H14C23 9 23 20 14 20H10"),
-    ("redo", "M16 4L21 9L16 14 M20 9H10C1 9 1 20 10 20H14"),
     ("canvas", "M3 10V3H10 M14 3H21V10 M21 14V21H14 M10 21H3V14 M8 16L16 8 M11 8H16V13"),
     ("crop", "M6 2V17H22 M2 6H17V22"),
     ("fit", "M3 9V3H9 M15 3H21V9 M21 15V21H15 M9 21H3V15 M8 8H16V16H8Z")

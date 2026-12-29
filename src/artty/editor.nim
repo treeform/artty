@@ -6,7 +6,7 @@ from palette import dominantColors
 type
   Tool* = enum Brush, Line, Eyedropper, CloneBrush, SmudgeBrush, Select, Eraser, Bucket, Wand, DragTool, HandTool
   SelectionHandle* = enum NoHandle, ResizeHandle, RotationHandle
-  Gesture* = enum Idle, Stroke, Marquee, MoveArea, ScaleArea, Pan, DragPixels, RotatePixels
+  Gesture* = enum Idle, Stroke, Marquee, MoveArea, ScaleArea, Pan, DragPixels, RotatePixels, WandSelect
   Snapshot = object
     image: Image
     region: Region
@@ -23,6 +23,8 @@ type
   Editor* = ref object
     image*: Image  ## Background canvas. Use composite() for the visible result.
     region*, initial: Region
+    additive: bool
+    wandTolerance*: int
     floating*: Image
     layer: FloatingSelection
     gesturePose: Mat3
@@ -50,8 +52,8 @@ const
   Directions*: array[Tool, string] = [
     "Drag to paint", "Left-click to start a line", "Click a pixel to pick its color",
     "Right-click a source, then left-click or drag to clone", "Drag through color to blend it",
-    "Drag a rectangle · M to move it", "Drag to erase to transparency",
-    "Click to fill connected colors", "Click to select connected colors",
+    "Drag a rectangle · Shift to add", "Drag to erase to transparency",
+    "Click to fill connected colors", "Drag to widen the color match · Shift to add",
     "Drag inside to move · Pull the corner to resize or the circle to rotate",
     "Drag to pan · Scroll to zoom"]
 
@@ -84,6 +86,20 @@ proc newEditor*(): Editor =
 
 proc name*(e: Editor): string =
   if e.path.len == 0: "Untitled" else: e.path.extractFilename
+
+proc windowTitle*(e: Editor): string =
+  if e.path.len == 0: return "Artty"
+  var path = e.path
+  if not path.isAbsolute:
+    try: path = absolutePath(path)
+    except OSError: return "Artty " & path
+  path.normalizePath()
+  var home = getHomeDir().normalizedPath()
+  if home.isAbsolute and not home.isRootDir:
+    home.normalizePathEnd(trailingSep = true)
+    if path.len > home.len and cmpPaths(path[0..<home.len], home) == 0:
+      path = "~" / path[home.len..^1]
+  "Artty " & path
 proc hasFloating*(e: Editor): bool = e.layer != nil
 proc layerChanged(e: Editor): bool =
   e.hasFloating and (e.layer.pasted or e.layer.pose != e.layer.origin)
@@ -141,9 +157,10 @@ proc cancel*(e: Editor) =
     if e.hasFloating:
       if not e.hadLayer: e.discardLayer()
       elif e.layer.pose != e.gesturePose: e.preview(e.gesturePose)
-  of Marquee: e.region = e.initial
+  of Marquee, WandSelect: e.region = e.initial
   else: discard
   e.gesture = Idle
+  e.initial = Region()
   e.stroke = nil
   e.before = Snapshot()
 
@@ -265,8 +282,11 @@ proc setFrame*(e: Editor, frame: Area) =
   e.lineFrom = none(Vec2)
   e.commit(old)
 
+proc finish*(e: Editor)
+
 proc changeTool*(e: Editor, tool: Tool) =
-  e.cancel()
+  if e.gesture == WandSelect: e.finish()
+  else: e.cancel()
   if tool notin {Select, Wand, DragTool, HandTool}: e.placeFloating()
   if e.tool != tool: e.lineFrom = none(Vec2)
   e.tool = tool
@@ -298,7 +318,14 @@ proc secondaryDown*(e: Editor, p: Vec2) =
     e.lineFrom = none(Vec2)
   else: discard
 
-proc down*(e: Editor, p: Vec2, alt: bool, handle: SelectionHandle) =
+proc previewSelection(e: Editor, candidate: Region) =
+  e.region = if e.additive: unionSelection(e.initial, candidate) else: candidate
+
+proc previewWand(e: Editor, tolerance: int) =
+  e.wandTolerance = tolerance
+  e.previewSelection(e.image.connectedRegion(floor(e.start.x).int, floor(e.start.y).int, tolerance))
+
+proc down*(e: Editor, p: Vec2, alt: bool, handle: SelectionHandle, shift = false) =
   e.notice = ""
   e.start = p
   e.last = p
@@ -313,16 +340,18 @@ proc down*(e: Editor, p: Vec2, alt: bool, handle: SelectionHandle) =
     of NoHandle:
       if not e.region.contains(x,y): return
       e.gesture = DragPixels
-  elif e.tool == Select:
-    if handle == ResizeHandle and e.selection.w > 0: e.gesture = ScaleArea
-    else:
-      e.placeFloating()
-      e.initial = e.region
-      e.gesture = Marquee
-      e.selection = area(x,y,1,1)
-  elif e.tool == Wand:
+  elif e.tool == Select and handle == ResizeHandle and e.selection.w > 0 and not shift:
+    e.gesture = ScaleArea
+  elif e.tool in {Select,Wand}:
     e.placeFloating()
-    e.region = e.image.connectedRegion(x,y,e.tolerance)
+    e.initial = e.region
+    e.additive = shift
+    if e.tool == Wand:
+      e.gesture = WandSelect
+      e.previewWand(1)
+    else:
+      e.gesture = Marquee
+      e.previewSelection(Region(bounds: area(x,y,1,1)))
   elif e.tool == Bucket:
     let connected = e.image.connectedRegion(x,y,e.tolerance,e.region)
     if connected.bounds.w > 0:
@@ -356,9 +385,9 @@ proc down*(e: Editor, p: Vec2, alt: bool, handle: SelectionHandle) =
     e.hadLayer = e.hasFloating
     e.gesturePose = if e.hadLayer: e.layer.pose else: translate(e.selection.origin)
 
-proc down*(e: Editor, p: Vec2, alt, handle: bool) =
+proc down*(e: Editor, p: Vec2, alt, handle: bool, shift = false) =
   let hit = if not handle: NoHandle elif e.tool == DragTool: RotationHandle else: ResizeHandle
-  e.down(p, alt, hit)
+  e.down(p, alt, hit, shift)
 
 proc dragSelection(e: Editor, p: Vec2) =
   let b = e.initial.bounds
@@ -390,7 +419,7 @@ proc dragSelection(e: Editor, p: Vec2) =
   elif pose == e.layer.pose: return
   e.preview(pose)
 
-proc drag*(e: Editor, p: Vec2) =
+proc drag*(e: Editor, p: Vec2, viewScale = 1'f) =
   if p == e.last: return
   let
     x = floor(p.x).int
@@ -399,7 +428,12 @@ proc drag*(e: Editor, p: Vec2) =
     sy = floor(e.start.y).int
   case e.gesture
   of MoveArea, DragPixels, RotatePixels, ScaleArea: e.dragSelection(p)
-  of Marquee: e.selection = area(min(x,sx), min(y,sy), abs(x-sx)+1, abs(y-sy)+1)
+  of Marquee:
+    if x != floor(e.last.x).int or y != floor(e.last.y).int:
+      e.previewSelection(Region(bounds: area(min(x,sx), min(y,sy), abs(x-sx)+1, abs(y-sy)+1)))
+  of WandSelect:
+    let threshold = 1 + min(254'f, (p-e.start).length * viewScale).int
+    if threshold != e.wandTolerance: e.previewWand(threshold)
   of Stroke:
     e.applySegment(e.last,p)
     e.refresh = true
@@ -418,5 +452,6 @@ proc finish*(e: Editor) =
     if e.before.image.data != e.image.data: e.commit(e.before)
   else: discard
   e.gesture = Idle
+  e.initial = Region()
   e.stroke = nil
   e.before = Snapshot()

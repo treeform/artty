@@ -1,4 +1,4 @@
-version = "0.5.2"
+version = "0.6.0"
 author = "treeform"
 description = "A small raster paint studio and an embeddable Nim painting library."
 license = "MIT"

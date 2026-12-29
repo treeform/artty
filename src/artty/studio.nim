@@ -37,10 +37,7 @@ type
     menu: AppMenu
     menuIndex: int
     armed: Command
-    hint: string
-
-proc dirtyTitle(e: Editor): string =
-  (if e.dirty: "• " else: "") & e.name
+    hint, titledPath: string
 
 proc resetView(s: Studio) =
   s.zoom = 1
@@ -139,7 +136,7 @@ proc hotkeys(s: Studio) =
     elif e.lineFrom.isSome: e.lineFrom = none(Vec2)
     else: e.selection = Area()
     return
-  if e.gesture != Idle: return
+  if e.gesture != Idle or s.sizing: return
   let
     modifier = when defined(macosx): w.buttonDown[KeyLeftSuper] or w.buttonDown[KeyRightSuper]
                else: w.buttonDown[KeyLeftControl] or w.buttonDown[KeyRightControl]
@@ -267,10 +264,6 @@ proc menuBar(s: Studio, active: bool): bool =
     if hover or s.menu == menu: sk.drawRect(box.xy,box.wh,Wash)
     sk.label(box,title,Ink,"Default",CenterAlign)
     x += box.w
-  if width >= x+83:
-    sk.label(rect(x+12,0,max(0'f,width-x-79),Header),dirtyTitle(s.e),Muted,"Small",RightAlign)
-    for i, item in [("undo", UndoEdit), ("redo", RedoEdit)]:
-      s.icon(rect(width-58+i.float32*27,2,26,26),item[0],item[1],active and not result and s.menu == NoMenu)
   sk.drawRect(vec2(0,Header-1),vec2(width,1),Edge)
   if s.menu == NoMenu: return
   result = true
@@ -318,13 +311,26 @@ proc toolbar(s: Studio, active: bool) =
     settings = settingsOrigin(width)
     settingsX = settings.x
     settingsY = settings.y
-    matching = e.tool in {Wand,Bucket}
+    canvasX = settingsX + 153
+  if settingsY == Header: sk.drawRect(vec2(settingsX-10,Header+7),vec2(1,25),Edge)
+  if width >= canvasX+66:
+    sk.drawRect(vec2(canvasX-6,settingsY+7),vec2(1,25),Edge)
+    s.icon(rect(canvasX,settingsY+5,29,29),"canvas",ResizeCanvas,active)
+    s.icon(rect(canvasX+30,settingsY+5,29,29),"crop",CropSelection,active)
+  if e.tool == Wand:
+    let readout = rect(settingsX,settingsY+4,140,32)
+    let tolerance = if e.gesture == WandSelect: e.wandTolerance else: 1
+    sk.label(readout,"Tolerance " & $tolerance,Ink)
+    if active and sk.mousePos.overlaps(readout):
+      s.hint = "Click at tolerance 1 · Drag farther to include more colors"
+    return
+  let
+    matching = e.tool == Bucket
     track = rect(settingsX,settingsY+20,63,2)
     scrub = rect(settingsX-5,settingsY+4,73,32)
     k = if matching: e.tolerance.float32/255
         else: sqrt((e.diameter-1).float32 / (MaxBrush-1).float32)
     readout = rect(settingsX+70,settingsY+4,70,32)
-  if settingsY == Header: sk.drawRect(vec2(settingsX-10,Header+7),vec2(1,25),Edge)
   sk.drawRect(track.xy,track.wh,Edge)
   sk.drawRect(track.xy,vec2(k*track.w,2),Forest)
   sk.drawRect(vec2(track.x+k*track.w-2,track.y-5),vec2(5,12),Ink)
@@ -348,12 +354,6 @@ proc toolbar(s: Studio, active: bool) =
     if matching: e.tolerance = round(t*255).int
     else: e.diameter = 1 + round(t*t*(MaxBrush-1).float32).int
     if not sk.buttonDown[MouseLeft]: s.sizing = false
-
-  let canvasX = settingsX + 153
-  if width >= canvasX+66:
-    sk.drawRect(vec2(canvasX-6,settingsY+7),vec2(1,25),Edge)
-    s.icon(rect(canvasX,settingsY+5,29,29),"canvas",ResizeCanvas,active)
-    s.icon(rect(canvasX+30,settingsY+5,29,29),"crop",CropSelection,active)
 
 type Preset = tuple[name: string, color: ColorRGBX]
 
@@ -546,11 +546,12 @@ proc board(s: Studio, active: bool, paletteTop: float32) =
     vec2(clamp(r.x + r.w/2, board.x+8, board.x+board.w-8), y)
   let
     onSheet = inside and sk.mousePos.overlaps(sheet)
+    shift = w.buttonDown[KeyLeftShift] or w.buttonDown[KeyRightShift]
     selectedRect = selectionRect()
     rotateHandle = e.tool == DragTool and e.selection.w > 0 and selectedRect.overlaps(board) and
       (sk.mousePos - rotationKnob(selectedRect)).length <= 9
     handle = if rotateHandle: RotationHandle
-             elif e.tool in {Select,DragTool} and e.selection.w > 0 and sk.mousePos.overlaps(grip(selectedRect)): ResizeHandle
+             elif (e.tool == DragTool or (e.tool == Select and not shift)) and e.selection.w > 0 and sk.mousePos.overlaps(grip(selectedRect)): ResizeHandle
              else: NoHandle
     raw = (sk.mousePos-origin)/scale
     point = clamp(raw,vec2(0.5),pixels-vec2(0.5))
@@ -566,9 +567,11 @@ proc board(s: Studio, active: bool, paletteTop: float32) =
       e.secondaryDown(point)
     elif not panning and e.gesture == Idle and
         (onSheet or (inside and handle != NoHandle)) and sk.buttonPressed[MouseLeft]:
-      e.down(if e.tool == DragTool: raw else: point, w.buttonDown[KeyLeftAlt] or w.buttonDown[KeyRightAlt], handle)
+      let start = if e.tool == Wand: clamp(raw,vec2(0),pixels-vec2(0.001))
+                  elif e.tool == DragTool: raw else: point
+      e.down(start, w.buttonDown[KeyLeftAlt] or w.buttonDown[KeyRightAlt], handle, shift)
     if e.gesture notin {Idle, Pan}:
-      e.drag(if e.tool == DragTool: raw else: point)
+      e.drag(if e.tool in {DragTool,Wand}: raw else: point, scale)
       if sk.buttonReleased[MouseLeft] or not w.buttonDown[MouseLeft]:
         e.finish()
   sk.pushClipRect(board)
@@ -617,8 +620,10 @@ proc board(s: Studio, active: bool, paletteTop: float32) =
   sk.popClipRect()
   let showDimensions = sk.size.x >= 500 or s.hint.len == 0
   if showDimensions:
-    sk.label(rect(8,foot,max(0'f,min(109'f, sk.size.x-NavWidth-12)),Footer), $e.image.width & " × " & $e.image.height & " px", Muted,"Small")
+    let mark = if e.dirty: "• " else: ""
+    sk.label(rect(8,foot,max(0'f,min(112'f, sk.size.x-NavWidth-12)),Footer), mark & $e.image.width & " × " & $e.image.height & " px", Muted,"Small")
   let msg = if s.hint.len > 0: s.hint
+    elif e.gesture == WandSelect: "Wand tolerance " & $e.wandTolerance & " · Release to select"
     elif e.tool == HandTool: Directions[HandTool]
     elif e.hasFloating: "Floating selection · Enter to place · Esc to cancel"
     elif e.notice.len > 0: e.notice
@@ -626,7 +631,7 @@ proc board(s: Studio, active: bool, paletteTop: float32) =
     elif e.tool == Line and e.lineFrom.isSome:
       "Line  ·  Left-click to extend · Right-click to end"
     elif e.tool in {Select,Wand} and e.selection.w > 0:
-      $e.selection.w & " × " & $e.selection.h & " px   ·   M to drag selection"
+      $e.selection.w & " × " & $e.selection.h & " px   ·   Shift to add · M to move"
     else: Names[e.tool] & "  ·  " & Directions[e.tool]
   let messageX = if showDimensions: 126'f else: 8'f
   sk.label(rect(messageX,foot,max(0'f,sk.size.x-NavWidth-messageX-10),Footer),msg,Muted,"Small")
@@ -777,7 +782,9 @@ proc draw(s: Studio) =
   s.board(active and s.panel == Closed, palette.panel.y)
   if not closed: s.dialog()
   sk.endUi()
-  s.window.title = dirtyTitle(s.e) & " — Artty"
+  if s.titledPath != s.e.path:
+    s.window.title = s.e.windowTitle()
+    s.titledPath = s.e.path
 
 proc runStudio*() =
   var path, screenshot: string
@@ -795,7 +802,8 @@ proc runStudio*() =
       if screenshot.len > 0: quit(ex.msg,1)
       s.panel = Error
       s.message = ex.msg
-  s.window = newWindow("Artty",ivec2(1080,700),visible=screenshot.len==0,vsync=false)
+  s.window = newWindow(s.e.windowTitle(),ivec2(1080,700),visible=screenshot.len==0,vsync=false)
+  s.titledPath = s.e.path
   let w = s.window
   defer: w.close()
   when defined(windows):
@@ -839,6 +847,7 @@ proc runStudio*() =
     s.sk.requestFrame()
   w.onFocusChange = proc() =
     if not w.focused:
+      if s.e.gesture in {Marquee,WandSelect}: s.e.cancel()
       s.openMenu(NoMenu)
       s.sk.requestFrame()
   var busy = false

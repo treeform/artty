@@ -126,11 +126,36 @@ proc maskOutline*(m: PixelMask): Image =
           m.bits[i-1] == 0 or m.bits[i+1] == 0 or m.bits[i-m.width] == 0 or m.bits[i+m.width] == 0):
         result[x,y] = if (x+y) mod 6 < 3: White else: rgbx(21,47,42,255)
 
+proc unionSelection*(a, b: Region): Region =
+  ## Join selected pixels, treating an empty selection as contributing no pixels.
+  if a.bounds.w == 0: return b
+  if b.bounds.w == 0: return a
+  let
+    left = min(a.bounds.x, b.bounds.x)
+    top = min(a.bounds.y, b.bounds.y)
+    right = max(a.bounds.x+a.bounds.w, b.bounds.x+b.bounds.w)
+    bottom = max(a.bounds.y+a.bounds.h, b.bounds.y+b.bounds.h)
+    bounds = area(left, top, right-left, bottom-top)
+  if (a.mask == nil and bounds == a.bounds) or (b.mask == nil and bounds == b.bounds):
+    return Region(bounds: bounds)
+  checkSize(bounds.w, bounds.h)
+  let mask = PixelMask(width: bounds.w, height: bounds.h, bits: newSeq[uint8](bounds.w*bounds.h))
+  for region in [a,b]:
+    let r = region.bounds
+    for y in r.y..<r.y+r.h:
+      let row = (y-top)*bounds.w
+      for x in r.x..<r.x+r.w:
+        if region.mask == nil or region.contains(x,y): mask.bits[row+x-left] = 1
+  result.bounds = bounds
+  if 0'u8 in mask.bits: result.mask = mask
+
 proc connectedRegion*(img: Image, x, y, tolerance: int, limit = Region()): Region =
   ## Four-connected pixels within tolerance (0..255 per RGBA channel) of the seed.
   if not img.inside(x,y) or not limit.contains(x,y): return
   let seed = img[x,y]
   let threshold = clamp(tolerance, 0, 255)
+  if threshold == 255 and limit.bounds.w == 0:
+    return Region(bounds: area(0,0,img.width,img.height))
   var visited = newSeq[uint8](img.data.len)
   var pending = @[int32(y*img.width+x)]
   visited[pending[0]] = 1
