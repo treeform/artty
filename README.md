@@ -20,14 +20,15 @@ On Windows, download the executable from [Releases](https://github.com/treeform/
 | Eyedropper · I | Click a pixel to pick its color and return to the brush. |
 | Clone · C | Right-click to sample a source. Left-click elsewhere to stamp it, or hold and drag to clone a stroke. Right-click again to sample a different source. Alt-click (Option-click on macOS) also samples. |
 | Smudge · S | Drag across an edge to pull and blend its colors. |
-| Select · V | Drag a rectangle. Drag inside to move its pixels, or pull the lower-right handle to resize. |
-| Drag / Rotate · M | Choose **Edit → Drag / Rotate** after making a box or wand selection. Drag inside the outline to move it, or drag the round handle to rotate around the center. |
+| Box select · V | Drag a rectangle, even inside an existing selection. |
+| Drag · M | Select pixels with Box select or Magic wand, then choose the four-arrow Drag tool. Drag inside the outline to move the selected pixels, pull the square corner to resize, or pull the round handle to rotate. |
+| Hand · H | Choose the hand in the toolbar and drag to pan the canvas. The selection travels with the view. |
 
 Click the brush size readout beside the slider to open **Brush settings**. Opacity sets stroke strength and hardness sets edge softness. Drag the sliders, or use Tab and the arrow keys for precise values. The bucket and wand share the **Tol** slider (0–255). Both match four-connected pixels against the clicked color, including alpha. The bucket also respects the active selection.
 
 Box and wand selections share a slowly moving dashed outline. It follows the selected pixels, including the edges of holes, and stays visible when you switch tools. Paint, draw lines, clone, smudge, or erase inside the selection. Press Esc to clear it.
 
-The first move, resize, or rotation lifts the selected pixels off their original spot. They float across mouse releases and tool switches between Select and Drag / Rotate. Moving them away reveals the background beneath each stop. All transforms sample the original selection, including transparent pixels and holes. Rotated edges may soften.
+The first move, resize, or rotation lifts the selected pixels off their original spot. They stay floating when you release the mouse or switch to Hand to pan. Moving them away reveals the background beneath each stop. All transforms sample the original selection, including transparent pixels and holes. Rotated edges may soften.
 
 Press **Enter** to place the floating selection or **Esc** to return it to its original spot. During a drag, Esc cancels just that gesture. Undo and Redo step through floating adjustments. Once placed, the whole move is one canvas edit. Starting another selection or switching to a painting tool also places it. Saving writes the visible result and leaves the selection floating.
 
@@ -41,7 +42,7 @@ The top strip holds the painting tools and brush settings. Hover over a tool ico
 
 Use **Crop Selection** to crop to the selection bounds. Enter also crops a rectangle with the Select tool active. **Canvas size** changes the canvas bounds from the upper left. Expansion and moving a selection expose transparent pixels, shown as a checkerboard. Start a new canvas for a white background.
 
-Use the hand icon in the bottom bar (or press **H**) and drag the canvas. Click the hand again to return to the previous tool. With any tool, you can also hold Space and drag, or drag with the middle mouse button.
+With any tool, hold Space and drag or use the middle mouse button to pan temporarily.
 
 Scroll over a detail to zoom around the pointer. The **−** and **+** buttons zoom around the center of the view, as do the minus and plus keys. Choose **View → Fit Canvas** or press **0** to recenter the whole image.
 

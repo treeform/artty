@@ -4,7 +4,8 @@ import painting
 from palette import dominantColors
 
 type
-  Tool* = enum Brush, Line, Eyedropper, CloneBrush, SmudgeBrush, Select, Eraser, Bucket, Wand, DragTool
+  Tool* = enum Brush, Line, Eyedropper, CloneBrush, SmudgeBrush, Select, Eraser, Bucket, Wand, DragTool, HandTool
+  SelectionHandle* = enum NoHandle, ResizeHandle, RotationHandle
   Gesture* = enum Idle, Stroke, Marquee, MoveArea, ScaleArea, Pan, DragPixels, RotatePixels
   Snapshot = object
     image: Image
@@ -44,14 +45,15 @@ type
     refresh*: bool
 
 const
-  Names*: array[Tool, string] = ["Brush", "Line", "Eyedropper", "Clone", "Smudge", "Select", "Eraser", "Fill bucket", "Magic wand", "Drag / Rotate"]
-  Shortcuts*: array[Tool, string] = ["B", "L", "I", "C", "S", "V", "E", "G", "W", "M"]
+  Names*: array[Tool, string] = ["Brush", "Line", "Eyedropper", "Clone", "Smudge", "Box select", "Eraser", "Fill bucket", "Magic wand", "Drag", "Hand"]
+  Shortcuts*: array[Tool, string] = ["B", "L", "I", "C", "S", "V", "E", "G", "W", "M", "H"]
   Directions*: array[Tool, string] = [
     "Drag to paint", "Left-click to start a line", "Click a pixel to pick its color",
     "Right-click a source, then left-click or drag to clone", "Drag through color to blend it",
-    "Drag a rectangle, then move it or resize its corner", "Drag to erase to transparency",
+    "Drag a rectangle · M to move it", "Drag to erase to transparency",
     "Click to fill connected colors", "Click to select connected colors",
-    "Drag inside to move · Drag the round handle to rotate"]
+    "Drag inside to move · Pull the corner to resize or the circle to rotate",
+    "Drag to pan · Scroll to zoom"]
 
 proc selection*(e: Editor): Area = e.region.bounds
 
@@ -196,7 +198,7 @@ proc startPaste*(e: Editor, piece: Image) =
     pasted: true, previousTool: e.tool, origin: pose)
   e.lineFrom = none(Vec2)
   e.preview(pose)
-  e.tool = Select
+  e.tool = DragTool
   e.notice = ""
 
 proc copyPixels*(e: Editor): Image =
@@ -265,7 +267,7 @@ proc setFrame*(e: Editor, frame: Area) =
 
 proc changeTool*(e: Editor, tool: Tool) =
   e.cancel()
-  if tool notin {Select, Wand, DragTool}: e.placeFloating()
+  if tool notin {Select, Wand, DragTool, HandTool}: e.placeFloating()
   if e.tool != tool: e.lineFrom = none(Vec2)
   e.tool = tool
   e.notice = ""
@@ -296,20 +298,23 @@ proc secondaryDown*(e: Editor, p: Vec2) =
     e.lineFrom = none(Vec2)
   else: discard
 
-proc down*(e: Editor, p: Vec2, alt, handle: bool) =
+proc down*(e: Editor, p: Vec2, alt: bool, handle: SelectionHandle) =
   e.notice = ""
   e.start = p
   e.last = p
   let x = floor(p.x).int
   let y = floor(p.y).int
+  if e.tool == HandTool: return
   if e.tool == DragTool:
-    if e.selection.w == 0 or (not handle and not e.region.contains(x,y)): return
-    e.gesture = if handle: RotatePixels else: DragPixels
+    if e.selection.w == 0: return
+    case handle
+    of RotationHandle: e.gesture = RotatePixels
+    of ResizeHandle: e.gesture = ScaleArea
+    of NoHandle:
+      if not e.region.contains(x,y): return
+      e.gesture = DragPixels
   elif e.tool == Select:
-    e.initial = e.region
-    if handle: e.gesture = ScaleArea
-    elif e.selection.w > 0 and e.region.contains(x,y):
-      e.gesture = MoveArea
+    if handle == ResizeHandle and e.selection.w > 0: e.gesture = ScaleArea
     else:
       e.placeFloating()
       e.initial = e.region
@@ -350,6 +355,10 @@ proc down*(e: Editor, p: Vec2, alt, handle: bool) =
     e.initial = e.region
     e.hadLayer = e.hasFloating
     e.gesturePose = if e.hadLayer: e.layer.pose else: translate(e.selection.origin)
+
+proc down*(e: Editor, p: Vec2, alt, handle: bool) =
+  let hit = if not handle: NoHandle elif e.tool == DragTool: RotationHandle else: ResizeHandle
+  e.down(p, alt, hit)
 
 proc dragSelection(e: Editor, p: Vec2) =
   let b = e.initial.bounds

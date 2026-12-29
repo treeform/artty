@@ -8,7 +8,7 @@ elif defined(macosx): import macicons
 
 type
   Command = enum None, NewFile, OpenFile, Save, SaveAs, Quit, UndoEdit, RedoEdit,
-    SelectAll, ResizeCanvas, CropSelection, ToggleHand, ZoomIn, ZoomOut, FitView,
+    SelectAll, ResizeCanvas, CropSelection, ChooseHand, ZoomIn, ZoomOut, FitView,
     CutPixels, CopyPixels, PastePixels, PlaceSelection, CancelSelection, TransformSelection, TogglePalette
   AppMenu = enum NoMenu, FileMenu, EditMenu, ImageMenu, ViewMenu
   Panel = enum Closed, CanvasSize, NewCanvasSize, InkColor, DiscardChanges, Error, BrushSettings
@@ -18,7 +18,7 @@ type
     sk: Silky
     panel: Panel
     command, pending: Command
-    done, sizing, hand: bool
+    done, sizing: bool
     zoom: float32
     pan, lastPanPoint: Vec2
     panButton: Button
@@ -56,10 +56,6 @@ proc zoomAt(s: Studio, factor: float32, fromCenter: Vec2) =
   s.zoom = clamp(previous * factor, MinZoom, MaxZoom)
   s.pan = fromCenter + (s.pan - fromCenter) * (s.zoom / previous)
 
-proc chooseTool(s: Studio, tool: Tool) =
-  s.hand = false
-  s.e.changeTool(tool)
-
 proc showSize(s: Studio, kind: Panel) =
   s.fields = [$s.e.image.width, $s.e.image.height]
   s.message = ""
@@ -83,21 +79,17 @@ proc dispatch(s: Studio, cmd: Command, confirmed = false) =
       setClipboardImage(piece)
       if cmd == CutPixels: e.clearPixels()
       e.notice = if cmd == CutPixels: "Cut to clipboard" else: "Copied to clipboard"
-    of PastePixels:
-      e.startPaste(getClipboardImage())
-      s.hand = false
+    of PastePixels: e.startPaste(getClipboardImage())
     of PlaceSelection: e.placeFloating()
     of CancelSelection: e.cancelFloating()
-    of TransformSelection: s.chooseTool(DragTool)
+    of TransformSelection: e.changeTool(DragTool)
     of UndoEdit: e.undo()
     of RedoEdit: e.redo()
     of ResizeCanvas: s.showSize(CanvasSize)
     of CropSelection:
       if e.selection.w > 0: s.frameCanvas(e.selection)
-    of SelectAll:
-      s.hand = false
-      e.selectAll()
-    of ToggleHand: s.hand = not s.hand
+    of SelectAll: e.selectAll()
+    of ChooseHand: e.changeTool(HandTool)
     of TogglePalette:
       if e.imageColors.len > 0: e.showStandardColors = not e.showStandardColors
     of ZoomIn: s.zoomAt(ZoomStep, vec2(0))
@@ -158,14 +150,11 @@ proc hotkeys(s: Studio) =
     elif w.buttonPressed[KeyZ]:
       if shift: e.redo() else: e.undo()
     elif w.buttonPressed[KeyY]: e.redo()
-    elif w.buttonPressed[KeyA]:
-      s.hand = false
-      e.selectAll()
+    elif w.buttonPressed[KeyA]: e.selectAll()
   else:
-    if w.buttonPressed[KeyH]: s.hand = not s.hand
-    const keys = [KeyB, KeyL, KeyI, KeyC, KeyS, KeyV, KeyE, KeyG, KeyW, KeyM]
+    const keys: array[Tool, Button] = [KeyB, KeyL, KeyI, KeyC, KeyS, KeyV, KeyE, KeyG, KeyW, KeyM, KeyH]
     for tool in Tool:
-      if w.buttonPressed[keys[tool.ord]]: s.chooseTool(tool)
+      if w.buttonPressed[keys[tool]]: e.changeTool(tool)
     if w.buttonPressed[KeyLeftBracket]: e.diameter = max(1, e.diameter - 1)
     if w.buttonPressed[KeyRightBracket]: e.diameter = min(MaxBrush, e.diameter + 1)
     if w.buttonPressed[KeyEnter]:
@@ -176,10 +165,10 @@ const
   MenuNames: array[AppMenu, string] = ["", "File", "Edit", "Image", "View"]
   MenuItems: array[AppMenu, seq[Command]] = [
     @[], @[NewFile, OpenFile, Save, SaveAs, Quit], @[UndoEdit, RedoEdit, CutPixels, CopyPixels, PastePixels, SelectAll, TransformSelection, PlaceSelection, CancelSelection],
-    @[ResizeCanvas, CropSelection], @[ToggleHand, ZoomIn, ZoomOut, FitView, TogglePalette]]
+    @[ResizeCanvas, CropSelection], @[ChooseHand, ZoomIn, ZoomOut, FitView, TogglePalette]]
   ModKey = when defined(macosx): "Cmd+" else: "Ctrl+"
   Titles: array[Command, string] = ["", "New…", "Open…", "Save", "Save As…", "Quit",
-    "Undo", "Redo", "Select All", "Canvas Size…", "Crop Selection", "Pan",
+    "Undo", "Redo", "Select All", "Canvas Size…", "Crop Selection", "Hand",
     "Zoom In", "Zoom Out", "Fit Canvas", "Cut", "Copy", "Paste", "Place Selection", "Cancel Selection", "Drag / Rotate", "Use Image Colors"]
   Keys: array[Command, string] = ["", ModKey & "N", ModKey & "O", ModKey & "S",
     ModKey & "Shift+S", "", ModKey & "Z", ModKey & "Shift+Z", ModKey & "A",
@@ -206,14 +195,12 @@ proc icon(s: Studio, r: Rect, name: string, command: Command, active: bool) =
     sk = s.sk
     hover = active and sk.mousePos.overlaps(r)
     enabled = s.available(command)
-    selected = command == ToggleHand and s.hand
   if hover:
     s.hint = caption(command)
     if enabled: sk.cursor = Cursor(kind: PointerCursor)
-  if selected or (hover and enabled):
-    sk.drawRect(r.xy, r.wh, if selected: Mint else: Wash)
+  if hover and enabled: sk.drawRect(r.xy, r.wh, Wash)
   sk.drawImage(name, floor(r.xy + (r.wh - vec2(16))/2),
-    if not enabled: Edge elif selected: Forest else: Ink)
+    if enabled: Ink else: Edge)
   if hover and enabled and sk.buttonPressed[MouseLeft]: s.command = command
 
 proc openMenu(s: Studio, menu: AppMenu) =
@@ -276,10 +263,10 @@ proc menuBar(s: Studio, active: bool): bool =
     if hover or s.menu == menu: sk.drawRect(box.xy,box.wh,Wash)
     sk.label(box,title,Ink,"Default",CenterAlign)
     x += box.w
-  if width >= x+110:
-    sk.label(rect(x+12,0,max(0'f,width-x-106),Header),dirtyTitle(s.e),Muted,"Small",RightAlign)
-    for i, item in [("undo", UndoEdit), ("redo", RedoEdit), ("save", Save)]:
-      s.icon(rect(width-85+i.float32*27,2,26,26),item[0],item[1],active and not result and s.menu == NoMenu)
+  if width >= x+83:
+    sk.label(rect(x+12,0,max(0'f,width-x-79),Header),dirtyTitle(s.e),Muted,"Small",RightAlign)
+    for i, item in [("undo", UndoEdit), ("redo", RedoEdit)]:
+      s.icon(rect(width-58+i.float32*27,2,26,26),item[0],item[1],active and not result and s.menu == NoMenu)
   sk.drawRect(vec2(0,Header-1),vec2(width,1),Edge)
   if s.menu == NoMenu: return
   result = true
@@ -318,22 +305,22 @@ proc toolbar(s: Studio, active: bool) =
     height = barHeight(width)
   sk.drawRect(vec2(0,Header),vec2(width,height),Paper)
   sk.drawRect(vec2(0,Header+height-1),vec2(width,1),Edge)
-  for tool in Brush..Wand:
-    let r = rect(5+tool.ord.float32*27,Header+5,26,29)
+  for tool in Tool:
+    let r = tool.toolRect(width)
     if active and sk.mousePos.overlaps(r):
       s.hint = Names[tool] & " (" & Shortcuts[tool] & ")"
-    if sk.toolTile(r,tool,e.tool,active,not s.hand): s.chooseTool(tool)
+    if sk.toolTile(r,tool,e.tool,active): e.changeTool(tool)
   let
-    narrow = width < 420
-    settingsX = if narrow: 10'f else: 263'f
-    settingsY = if narrow: Header+Bar else: Header
+    settings = settingsOrigin(width)
+    settingsX = settings.x
+    settingsY = settings.y
     matching = e.tool in {Wand,Bucket}
     track = rect(settingsX,settingsY+20,63,2)
     scrub = rect(settingsX-5,settingsY+4,73,32)
     k = if matching: e.tolerance.float32/255
         else: sqrt((e.diameter-1).float32 / (MaxBrush-1).float32)
     readout = rect(settingsX+70,settingsY+4,70,32)
-  if not narrow: sk.drawRect(vec2(settingsX-10,Header+7),vec2(1,25),Edge)
+  if settingsY == Header: sk.drawRect(vec2(settingsX-10,Header+7),vec2(1,25),Edge)
   sk.drawRect(track.xy,track.wh,Edge)
   sk.drawRect(track.xy,vec2(k*track.w,2),Forest)
   sk.drawRect(vec2(track.x+k*track.w-2,track.y-5),vec2(5,12),Ink)
@@ -467,7 +454,7 @@ proc drawSelection(s: Studio, destination, viewport: Rect) =
   s.sk.drawTexture(s.outlineTexture, s.outline.origin, size, size)
   s.sk.requestFrame(StepMs - (now mod StepMs).int)
 
-const NavWidth = 165'f
+const NavWidth = 136'f
 
 proc navigation(s: Studio, fit: float32, active: bool) =
   let
@@ -476,12 +463,11 @@ proc navigation(s: Studio, fit: float32, active: bool) =
     x = sk.size.x - NavWidth
     y = sk.size.y - Footer + 1
     h = Footer - 2
-  s.icon(rect(x,y,26,h),"hand",ToggleHand,active)
   let
-    minus = sk.button(rect(x+29, y, 23, h), "−", Quiet, s.zoom > MinZoom, active)
-    percent = sk.button(rect(x+52, y, 53, h), $round(fit*s.zoom*100).int & "%", Quiet, active = active)
-    plus = sk.button(rect(x+106, y, 23, h), "+", Quiet, s.zoom < MaxZoom, active)
-  s.icon(rect(x+132,y,26,h),"fit",FitView,active)
+    minus = sk.button(rect(x, y, 23, h), "−", Quiet, s.zoom > MinZoom, active)
+    percent = sk.button(rect(x+23, y, 53, h), $round(fit*s.zoom*100).int & "%", Quiet, active = active)
+    plus = sk.button(rect(x+77, y, 23, h), "+", Quiet, s.zoom < MaxZoom, active)
+  s.icon(rect(x+103,y,26,h),"fit",FitView,active)
   if not active: return
   if percent or w.buttonPressed[Key0] or w.buttonPressed[Numpad0]: s.resetView()
   elif plus or w.buttonPressed[KeyEqual] or w.buttonPressed[NumpadAdd]: s.zoomAt(ZoomStep, vec2(0))
@@ -498,7 +484,7 @@ proc board(s: Studio, active: bool, paletteTop: float32) =
     pixels = vec2(e.image.width.float32,e.image.height.float32)
     fit = max(0.001'f,min((board.w-20)/pixels.x,(board.h-20)/pixels.y))
     foot = sk.size.y - Footer
-    handDrag = s.hand or w.buttonDown[KeySpace]
+    handDrag = e.tool == HandTool or w.buttonDown[KeySpace]
   sk.drawRect(vec2(0,foot),vec2(sk.size.x,Footer),Paper)
   sk.drawRect(vec2(0,foot),vec2(sk.size.x,1),Edge)
   if active and inside and e.gesture == Idle and w.scrollDelta.y != 0:
@@ -525,7 +511,7 @@ proc board(s: Studio, active: bool, paletteTop: float32) =
   proc selectionRect(): Rect =
     let r = e.selection
     rect(origin+vec2(r.x.float32,r.y.float32)*scale,vec2(r.w.float32,r.h.float32)*scale)
-  proc grip(r: Rect): Rect = rect(r.xy+r.wh-vec2(5),vec2(10))
+  proc grip(r: Rect): Rect = rect(r.xy+r.wh,vec2(9))
   proc rotationKnob(r: Rect): Vec2 =
     if e.gesture == RotatePixels: return origin + e.last*scale
     let above = r.y - 17
@@ -539,7 +525,9 @@ proc board(s: Studio, active: bool, paletteTop: float32) =
     selectedRect = selectionRect()
     rotateHandle = e.tool == DragTool and e.selection.w > 0 and selectedRect.overlaps(board) and
       (sk.mousePos - rotationKnob(selectedRect)).length <= 9
-    handle = rotateHandle or (e.tool == Select and e.selection.w > 0 and sk.mousePos.overlaps(grip(selectedRect)))
+    handle = if rotateHandle: RotationHandle
+             elif e.tool in {Select,DragTool} and e.selection.w > 0 and sk.mousePos.overlaps(grip(selectedRect)): ResizeHandle
+             else: NoHandle
     raw = (sk.mousePos-origin)/scale
     point = clamp(raw,vec2(0.5),pixels-vec2(0.5))
   if active:
@@ -553,7 +541,7 @@ proc board(s: Studio, active: bool, paletteTop: float32) =
         (onSheet or e.tool == Line):
       e.secondaryDown(point)
     elif not panning and e.gesture == Idle and
-        (onSheet or (inside and handle)) and sk.buttonPressed[MouseLeft]:
+        (onSheet or (inside and handle != NoHandle)) and sk.buttonPressed[MouseLeft]:
       e.down(if e.tool == DragTool: raw else: point, w.buttonDown[KeyLeftAlt] or w.buttonDown[KeyRightAlt], handle)
     if e.gesture notin {Idle, Pan}:
       e.drag(if e.tool == DragTool: raw else: point)
@@ -591,7 +579,7 @@ proc board(s: Studio, active: bool, paletteTop: float32) =
       let unit = towards / towards.length
       sk.lineGuide(knob + unit*5, knob + unit*min(17'f,towards.length))
     sk.brushRing(knob, 5)
-  if e.selection.w > 0 and e.tool == Select:
+  if e.selection.w > 0 and e.tool in {Select, DragTool}:
     let g = grip(selected)
     sk.drawRect(g.xy,g.wh,Forest)
     sk.drawRect(g.xy+vec2(2),g.wh-vec2(4),Paper)
@@ -607,14 +595,14 @@ proc board(s: Studio, active: bool, paletteTop: float32) =
   if showDimensions:
     sk.label(rect(8,foot,max(0'f,min(109'f, sk.size.x-NavWidth-12)),Footer), $e.image.width & " × " & $e.image.height & " px", Muted,"Small")
   let msg = if s.hint.len > 0: s.hint
-    elif s.hand: "Drag to pan · Scroll to zoom"
+    elif e.tool == HandTool: Directions[HandTool]
     elif e.hasFloating: "Floating selection · Enter to place · Esc to cancel"
     elif e.notice.len > 0: e.notice
     elif e.tool == DragTool and e.selection.w == 0: "Select an area with the box (V) or wand (W)"
     elif e.tool == Line and e.lineFrom.isSome:
       "Line  ·  Left-click to extend · Right-click to end"
-    elif e.tool == Select and e.selection.w > 0:
-      $e.selection.w & " × " & $e.selection.h & " px   ·   Drag to move or pull the corner"
+    elif e.tool in {Select,Wand} and e.selection.w > 0:
+      $e.selection.w & " × " & $e.selection.h & " px   ·   M to drag selection"
     else: Names[e.tool] & "  ·  " & Directions[e.tool]
   let messageX = if showDimensions: 126'f else: 8'f
   sk.label(rect(messageX,foot,max(0'f,sk.size.x-NavWidth-messageX-10),Footer),msg,Muted,"Small")
@@ -631,7 +619,7 @@ proc brushPopup(s: Studio) =
     sk = s.sk
     w = s.window
     width = min(246'f, sk.size.x)
-    anchor = if sk.size.x < 420: vec2(78,Header+Bar*2) else: vec2(331,Header+Bar)
+    anchor = settingsOrigin(sk.size.x) + vec2(68,Bar)
     pos = vec2(clamp(anchor.x,0'f,sk.size.x-width), min(anchor.y, max(0'f,sk.size.y-114)))
     panel = rect(pos,vec2(width,114))
   sk.drawRect(panel.xy,panel.wh,Paper)

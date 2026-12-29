@@ -184,34 +184,37 @@ suite "Selection outlines":
 
 suite "Editor gestures":
   test "releasing and picking up a selection restores every intermediate background":
-    for tool in [Select, DragTool]:
-      let e = newEditor()
-      let img = newCanvas(20,10,blue)
-      for x in 0..<img.width:
-        for y in 0..<img.height: img[x,y] = rgbx(uint8(7*x),uint8(13*y),80,255)
-      img[3,3] = rgbx(60,0,0,100)
-      img[4,3] = Clear
-      let source = area(2,2,4,3)
-      let piece = img.extractRegion(Region(bounds: source))
-      let background = img.copy()
-      background.fillRegion(Region(bounds: source),Clear)
-      e.replace(img)
-      e.selection = source
-      e.changeTool(tool)
-      var previous = source
-      for target in [area(4,3,4,3), area(13,5,4,3), source]:
-        e.down(vec2(previous.x.float32+0.5,previous.y.float32+0.5),false,false)
-        e.drag(vec2(target.x.float32+0.5,target.y.float32+0.5))
-        e.finish()
-        let expected = background.copy()
-        expected.placeImage(piece,target)
-        check e.hasFloating and e.selection == target
-        check e.image.data == background.data and e.composite().data == expected.data
-        check e.copyPixels().data == piece.data
-        previous = target
-      check e.composite().data == img.data and not e.dirty
-      e.placeFloating()
-      check not e.hasFloating and not e.canUndo and e.image.data == img.data
+    let e = newEditor()
+    let img = newCanvas(20,10,blue)
+    for x in 0..<img.width:
+      for y in 0..<img.height: img[x,y] = rgbx(uint8(7*x),uint8(13*y),80,255)
+    img[3,3] = rgbx(60,0,0,100)
+    img[4,3] = Clear
+    let source = area(2,2,4,3)
+    let piece = img.extractRegion(Region(bounds: source))
+    let background = img.copy()
+    background.fillRegion(Region(bounds: source),Clear)
+    e.replace(img)
+    e.changeTool(Select)
+    e.down(vec2(2,2), false, NoHandle)
+    e.drag(vec2(5,4))
+    e.finish()
+    check e.selection == source
+    e.changeTool(DragTool)
+    var previous = source
+    for target in [area(4,3,4,3), area(13,5,4,3), source]:
+      e.down(vec2(previous.x.float32+0.5,previous.y.float32+0.5),false,false)
+      e.drag(vec2(target.x.float32+0.5,target.y.float32+0.5))
+      e.finish()
+      let expected = background.copy()
+      expected.placeImage(piece,target)
+      check e.hasFloating and e.selection == target
+      check e.image.data == background.data and e.composite().data == expected.data
+      check e.copyPixels().data == piece.data
+      previous = target
+    check e.composite().data == img.data and not e.dirty
+    e.placeFloating()
+    check not e.hasFloating and not e.canUndo and e.image.data == img.data
 
   test "resize, rotate, move and cut share a single floating foreground":
     let e = newEditor()
@@ -410,6 +413,7 @@ suite "Editor gestures":
     e.drag(vec2(13,15))
     e.finish()
     check e.selection == area(5,5,8,10)
+    e.changeTool(DragTool)
     e.down(vec2(7,7),false,false)
     e.drag(vec2(17,12))
     e.finish()
@@ -418,6 +422,29 @@ suite "Editor gestures":
     check e.image.width == 8 and e.image.height == 10
     e.undo()
     check e.selection == area(15,10,8,10) and e.image.width == 30
+
+  test "box select can start inside a selection and hand keeps floating pixels in place":
+    let e = newEditor()
+    e.replace(newCanvas(24,24,red))
+    e.selectAll()
+    e.down(vec2(4,5), false, NoHandle)
+    e.drag(vec2(7,8))
+    e.finish()
+    check e.selection == area(4,5,4,4) and not e.dirty and not e.hasFloating
+    e.changeTool(DragTool)
+    e.down(vec2(5,6), false, NoHandle)
+    e.drag(vec2(9,10))
+    e.finish()
+    let pixels = e.composite()
+    e.changeTool(HandTool)
+    e.down(vec2(9,10), false, NoHandle)
+    e.drag(vec2(13,13))
+    e.finish()
+    check e.hasFloating and e.selection == area(8,9,4,4)
+    check e.composite().data == pixels.data
+    e.changeTool(DragTool)
+    e.undo()
+    check e.selection == area(4,5,4,4)
 
   test "clone samples on right click and stamps the sampled pixels on each left click":
     let e = newEditor()
@@ -562,11 +589,12 @@ suite "Brushes, selections and clipboard operations":
     e.replace(img)
     e.selection = area(1,2,3,3)
     e.startPaste(piece)
+    check e.tool == DragTool
     e.down(vec2(3,3),false,false)
     e.drag(vec2(9,6))
     e.finish()
     check e.selection == area(7,5,4,4) and e.image.data == img.data
-    e.down(vec2(11,9),false,true)
+    e.down(vec2(11,9),false,ResizeHandle)
     e.drag(vec2(13,12))
     e.finish()
     check e.selection == area(7,5,6,7) and e.floating != nil

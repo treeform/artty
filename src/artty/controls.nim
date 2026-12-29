@@ -27,8 +27,25 @@ const
   Bar* = 40'f
   Footer* = 26'f
 
-proc barHeight*(width: float32): float32 =
-  if width < 420: Bar * 2 else: Bar
+const
+  ToolCount = ord(high(Tool)) + 1
+  ToolPitch = 27
+
+proc toolColumns(width: float32): int =
+  clamp((width.int - 8) div ToolPitch, 1, ToolCount)
+
+proc toolRect*(tool: Tool, width: float32): Rect =
+  let columns = toolColumns(width)
+  rect(5 + ((tool.ord mod columns)*ToolPitch).float32,
+    Header + (tool.ord div columns).float32*Bar + 5, 26, 29)
+
+proc settingsOrigin*(width: float32): Vec2 =
+  const afterTools = (ToolCount*ToolPitch + 20).float32
+  if width >= afterTools + 150: return vec2(afterTools, Header)
+  let columns = toolColumns(width)
+  vec2(10, Header + ((ToolCount+columns-1) div columns).float32 * Bar)
+
+proc barHeight*(width: float32): float32 = settingsOrigin(width).y - Header + Bar
 
 type PaletteLayout* = object
   panel*, foreground*: Rect
@@ -85,7 +102,7 @@ proc assets*(): AtlasSources =
   let round = "<svg viewBox='0 0 18 18'><rect width='18' height='18' rx='5' fill='white'/></svg>"
   result.addSvg("round.9patch", round)
   result.addSvg("textbox.9patch", "<svg viewBox='0 0 18 18'><rect width='18' height='18' fill='#343c47'/></svg>")
-  const paths = [
+  const paths: array[Tool, string] = [
     "M8 16L16 5Q18 2 20 4Q22 6 19 9L10 18Z M8 16Q4 15 4 19Q4 21 2 21Q8 24 10 18",
     "M5 19L19 5 M3 18L6 21L8 18L5 16Z M16 5L19 2L22 5L19 8Z",
     "M6 15L15 6L18 9L9 18L5 19Z M13 5L19 11 M16 7L19 4Q21 2 22 5L19 8",
@@ -94,21 +111,21 @@ proc assets*(): AtlasSources =
     "M3 8V3H8 M11 3H15 M18 3H21V8 M21 11V15 M21 18V21H16 M13 21H9 M6 21H3V16 M3 13V11",
     "M3 14L14 3L22 11L12 21H9Z M8 9L16 17 M12 21H22",
     "M3 13L12 4L21 13L12 21Z M5 12H20 M6 2L13 9 M20 17Q24 22 20 22Q17 22 20 17Z",
-    "M3 21L15 9L17 11L5 23Z M12 12L14 14 M17 2V6 M21 6H23 M7 6H10 M18 16L20 18"]
+    "M3 21L15 9L17 11L5 23Z M12 12L14 14 M17 2V6 M21 6H23 M7 6H10 M18 16L20 18",
+    "M12 2V22 M2 12H22 M8 6L12 2L16 6 M8 18L12 22L16 18 M6 8L2 12L6 16 M18 8L22 12L18 16",
+    "M7 12V6Q7 3 10 5V11V4Q11 1 13 4V11V5Q14 2 16 5V12V7Q18 5 19 8V14Q19 21 14 22H11Q8 22 6 19L2 13Q1 10 4 11L7 14Z"]
   proc glyph(d: string): string =
     "<svg viewBox='0 0 24 24'><path fill='none' stroke='white' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round' d='" & d & "'/></svg>"
-  for tool in Brush..Wand:
-    result.addSvg($tool, glyph(paths[tool.ord]), vec2(18))
+  for tool in Tool:
+    result.addSvg($tool, glyph(paths[tool]), vec2(18))
   for (name, path) in [
     ("selected-color", "M4 12L9 17L20 6"),
     ("edit-color", "M4 16L15 5L19 9L8 20L3 21Z M13 7L17 11"),
     ("chevron", "M7 10L12 15L17 10"),
-    ("save", "M4 3H17L21 7V21H3V3Z M7 3V10H16V3 M7 21V14H17V21"),
     ("undo", "M8 4L3 9L8 14 M4 9H14C23 9 23 20 14 20H10"),
     ("redo", "M16 4L21 9L16 14 M20 9H10C1 9 1 20 10 20H14"),
     ("canvas", "M3 10V3H10 M14 3H21V10 M21 14V21H14 M10 21H3V14 M8 16L16 8 M11 8H16V13"),
     ("crop", "M6 2V17H22 M2 6H17V22"),
-    ("hand", "M7 12V6Q7 3 10 5V11V4Q11 1 13 4V11V5Q14 2 16 5V12V7Q18 5 19 8V14Q19 21 14 22H11Q8 22 6 19L2 13Q1 10 4 11L7 14Z"),
     ("fit", "M3 9V3H9 M15 3H21V9 M21 15V21H15 M9 21H3V15 M8 8H16V16H8Z")
   ]:
     result.addSvg(name, glyph(path), vec2(16))
