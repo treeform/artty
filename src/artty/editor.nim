@@ -10,14 +10,22 @@ type
     region: Region
     lineFrom: Option[Vec2]
     version: int
+  FloatingSelection = ref object
+    source: LiftedSelection
+    start: Snapshot
+    previousTool: Tool
+    pasted: bool
+    origin, pose: Mat3
+    savedPose: Option[Mat3]
+    past, future: seq[Mat3]
   Editor* = ref object
-    image*: Image
+    image*: Image  ## Background canvas. Use composite() for the visible result.
     region*, initial: Region
     floating*: Image
-    pasteStart: Snapshot
-    previousTool: Tool
+    layer: FloatingSelection
+    gesturePose: Mat3
+    hadLayer: bool
     stroke: BrushStroke
-    lifted: LiftedSelection
     opacity*, hardness*, tolerance*: int
     tool*: Tool
     gesture*: Gesture
@@ -43,17 +51,15 @@ const
     "Drag inside to move · Drag the round handle to rotate"]
 
 proc selection*(e: Editor): Area = e.region.bounds
-proc `selection=`*(e: Editor, r: Area) = e.region = Region(bounds: r)
 
 proc replace*(e: Editor, image: Image, path = "") =
   e.image = image
   e.path = path
-  e.selection = Area()
+  e.region = Region()
   e.gesture = Idle
   e.stroke = nil
-  e.lifted = nil
+  e.layer = nil
   e.before = Snapshot()
-  e.pasteStart = Snapshot()
   e.floating = nil
   e.initial = Region()
   e.undoStack.setLen(0)
@@ -71,12 +77,20 @@ proc newEditor*(): Editor =
 
 proc name*(e: Editor): string =
   if e.path.len == 0: "Untitled" else: e.path.extractFilename
-proc dirty*(e: Editor): bool = e.version != e.savedVersion or e.gesture == Stroke or e.floating != nil
+proc hasFloating*(e: Editor): bool = e.layer != nil
+proc layerChanged(e: Editor): bool =
+  e.hasFloating and (e.layer.pasted or e.layer.pose != e.layer.origin)
+proc dirty*(e: Editor): bool =
+  if e.hasFloating and e.layer.savedPose.isSome: e.layer.pose != e.layer.savedPose.get
+  else: e.version != e.savedVersion or e.gesture == Stroke or e.layerChanged
 proc markSaved*(e: Editor, path: string) =
-  e.savedVersion = e.version
+  e.savedVersion = if e.layerChanged: -1 else: e.version
+  if e.hasFloating: e.layer.savedPose = some(e.layer.pose)
   e.path = path
-proc canUndo*(e: Editor): bool = e.undoStack.len > 0
-proc canRedo*(e: Editor): bool = e.redoStack.len > 0
+proc canUndo*(e: Editor): bool =
+  e.undoStack.len > 0 or (e.hasFloating and (e.layer.past.len > 0 or e.layer.pasted))
+proc canRedo*(e: Editor): bool =
+  (e.hasFloating and e.layer.future.len > 0) or (not e.layerChanged and e.redoStack.len > 0)
 
 proc snapshot(e: Editor): Snapshot =
   Snapshot(image: e.image, region: e.region, version: e.version, lineFrom: e.lineFrom)
@@ -101,62 +115,101 @@ proc commit(e: Editor, old: Snapshot) =
       e.undoStack = e.undoStack[i + 1..^1]
       break
 
+proc origin(r: Area): Vec2 = vec2(r.x.float32, r.y.float32)
+proc size(r: Area): Vec2 = vec2(r.w.float32, r.h.float32)
+
+proc preview(e: Editor, pose: Mat3) =
+  (e.floating, e.region) = e.layer.source.project(pose)
+  e.layer.pose = pose
+
+proc discardLayer(e: Editor) =
+  e.restore(e.layer.start)
+  e.floating = nil
+  e.layer = nil
+
 proc cancel*(e: Editor) =
   case e.gesture
-  of Stroke, DragPixels, RotatePixels: e.restore(e.before)
-  of Marquee, MoveArea, ScaleArea: e.region = e.initial
+  of Stroke: e.restore(e.before)
+  of DragPixels, RotatePixels, MoveArea, ScaleArea:
+    if e.hasFloating:
+      if not e.hadLayer: e.discardLayer()
+      elif e.layer.pose != e.gesturePose: e.preview(e.gesturePose)
+  of Marquee: e.region = e.initial
   else: discard
   e.gesture = Idle
   e.stroke = nil
-  e.lifted = nil
   e.before = Snapshot()
 
-proc cancelPaste*(e: Editor) =
-  if e.floating == nil: return
-  e.cancel()
-  e.region = e.pasteStart.region
-  e.tool = e.previousTool
-  e.floating = nil
-  e.pasteStart = Snapshot()
-
-proc commitPaste*(e: Editor) =
-  if e.floating == nil: return
-  let next = e.image.copy()
-  next.placeImage(e.floating,e.selection)
-  e.image = next
-  e.commit(e.pasteStart)
-  e.floating = nil
-  e.pasteStart = Snapshot()
+proc cancelFloating*(e: Editor) =
+  if not e.hasFloating: return
+  if e.layer.pasted: e.tool = e.layer.previousTool
+  e.discardLayer()
   e.gesture = Idle
+
+proc composite*(e: Editor): Image =
+  ## Visible canvas for export. The returned image should be treated as read-only.
+  if e.floating == nil: return e.image
+  result = e.image.copy()
+  result.placeImage(e.floating, e.selection)
+
+proc placeFloating*(e: Editor) =
+  if not e.hasFloating: return
+  if e.layerChanged:
+    let saved = e.layer.savedPose == some(e.layer.pose)
+    e.image = e.composite()
+    e.commit(e.layer.start)
+    if saved: e.savedVersion = e.version
+  else:
+    e.restore(e.layer.start)
+  e.floating = nil
+  e.layer = nil
+  e.gesture = Idle
+
+proc cancelPaste*(e: Editor) = e.cancelFloating()
+proc commitPaste*(e: Editor) = e.placeFloating()
+
+proc `selection=`*(e: Editor, r: Area) =
+  e.placeFloating()
+  e.region = Region(bounds: r)
 
 proc startPaste*(e: Editor, piece: Image) =
   if piece == nil: raise newException(ValueError, "The clipboard has no image.")
   checkSize(piece.width,piece.height)
   e.cancel()
-  e.commitPaste()
-  e.pasteStart = e.snapshot
-  e.previousTool = e.tool
-  e.lineFrom = none(Vec2)
+  e.placeFloating()
   let
-    scale = min(1'f,min(e.image.width.float32/piece.width.float32,
+    fit = min(1'f,min(e.image.width.float32/piece.width.float32,
       e.image.height.float32/piece.height.float32))
-    w = max(1,round(piece.width.float32*scale).int)
-    h = max(1,round(piece.height.float32*scale).int)
+    w = max(1,round(piece.width.float32*fit).int)
+    h = max(1,round(piece.height.float32*fit).int)
     old = e.selection
     x = if old.w > 0: clamp(old.x,0,e.image.width-w) else: (e.image.width-w) div 2
     y = if old.h > 0: clamp(old.y,0,e.image.height-h) else: (e.image.height-h) div 2
-  e.floating = piece.copy()
-  e.selection = area(x,y,w,h)
+  let pose = translate(vec2(x.float32,y.float32)) *
+    scale(vec2(w.float32/piece.width.float32, h.float32/piece.height.float32))
+  e.layer = FloatingSelection(source: e.image.floatingPaste(piece), start: e.snapshot,
+    pasted: true, previousTool: e.tool, origin: pose)
+  e.lineFrom = none(Vec2)
+  e.preview(pose)
   e.tool = Select
   e.notice = ""
 
 proc copyPixels*(e: Editor): Image =
-  if e.floating != nil: return e.floating.resize(e.selection.w,e.selection.h)
+  if e.hasFloating:
+    if e.floating == nil: raise newException(ValueError, "The selection is outside the canvas.")
+    return e.floating.copy()
   e.image.extractRegion(e.region)
 
 proc clearPixels*(e: Editor) =
-  if e.floating != nil:
-    e.cancelPaste()
+  if e.hasFloating:
+    if e.layer.pasted:
+      e.cancelFloating()
+    else:
+      # Cutting a lifted selection removes just the foreground.
+      let old = e.layer.start
+      e.layer = nil
+      e.floating = nil
+      if e.image.data != old.image.data: e.commit(old)
     return
   let old = e.snapshot
   var region = e.region
@@ -166,25 +219,37 @@ proc clearPixels*(e: Editor) =
   if old.image.data != e.image.data: e.commit(old)
 
 proc undo*(e: Editor) =
-  if e.floating != nil:
-    e.cancelPaste()
-    return
   e.cancel()
-  if e.canUndo:
+  if e.hasFloating:
+    if e.layer.past.len > 0:
+      e.layer.future.add(e.layer.pose)
+      e.preview(e.layer.past.pop())
+      return
+    let pasted = e.layer.pasted
+    if not pasted and e.undoStack.len == 0: return
+    e.cancelFloating()
+    if pasted: return
+  if e.undoStack.len > 0:
     e.redoStack.add(e.snapshot)
     e.restore(e.undoStack.pop())
     e.hasAnchor = false
 
 proc redo*(e: Editor) =
-  e.cancelPaste()
   e.cancel()
-  if e.canRedo:
+  if e.hasFloating:
+    if e.layer.future.len > 0:
+      e.layer.past.add(e.layer.pose)
+      e.preview(e.layer.future.pop())
+      return
+    if e.layerChanged or e.redoStack.len == 0: return
+    e.cancelFloating()
+  if e.redoStack.len > 0:
     e.undoStack.add(e.snapshot)
     e.restore(e.redoStack.pop())
     e.hasAnchor = false
 
 proc setFrame*(e: Editor, frame: Area) =
-  e.commitPaste()
+  e.placeFloating()
   if frame == area(0, 0, e.image.width, e.image.height): return
   let old = e.snapshot
   e.image = e.image.reframe(frame)
@@ -195,10 +260,14 @@ proc setFrame*(e: Editor, frame: Area) =
 
 proc changeTool*(e: Editor, tool: Tool) =
   e.cancel()
-  e.commitPaste()
+  if tool notin {Select, Wand, DragTool}: e.placeFloating()
   if e.tool != tool: e.lineFrom = none(Vec2)
   e.tool = tool
   e.notice = ""
+
+proc selectAll*(e: Editor) =
+  e.changeTool(Select)
+  e.selection = area(0, 0, e.image.width, e.image.height)
 
 proc applySegment(e: Editor, a,b: Vec2) =
   let tip = BrushTip(diameter: e.diameter, opacity: e.opacity.float32/100,
@@ -230,19 +299,19 @@ proc down*(e: Editor, p: Vec2, alt, handle: bool) =
   let y = floor(p.y).int
   if e.tool == DragTool:
     if e.selection.w == 0 or (not handle and not e.region.contains(x,y)): return
-    e.before = e.snapshot
     e.gesture = if handle: RotatePixels else: DragPixels
   elif e.tool == Select:
     e.initial = e.region
     if handle: e.gesture = ScaleArea
     elif e.selection.w > 0 and e.region.contains(x,y):
       e.gesture = MoveArea
-    elif e.floating != nil:
-      return
     else:
+      e.placeFloating()
+      e.initial = e.region
       e.gesture = Marquee
       e.selection = area(x,y,1,1)
   elif e.tool == Wand:
+    e.placeFloating()
     e.region = e.image.connectedRegion(x,y,e.tolerance)
   elif e.tool == Bucket:
     let connected = e.image.connectedRegion(x,y,e.tolerance,e.region)
@@ -272,6 +341,40 @@ proc down*(e: Editor, p: Vec2, alt, handle: bool) =
     if e.tool in {Brush, Eraser, CloneBrush}: e.stroke = newBrushStroke(e.before.image)
     e.applySegment(p,p)
     e.refresh = true
+  if e.gesture in {MoveArea, DragPixels, RotatePixels, ScaleArea}:
+    e.initial = e.region
+    e.hadLayer = e.hasFloating
+    e.gesturePose = if e.hadLayer: e.layer.pose else: translate(e.selection.origin)
+
+proc dragSelection(e: Editor, p: Vec2) =
+  let b = e.initial.bounds
+  let delta = floor(p) - floor(e.start)
+  var transform = mat3()
+  case e.gesture
+  of RotatePixels:
+    let center = b.origin + b.size/2
+    let a = e.start - center
+    let v = p - center
+    if v.lengthSq < 0.0001: return
+    let angle = arctan2(a.x*v.y - a.y*v.x, dot(a,v))
+    if abs(angle) >= 0.00001:
+      transform = translate(center) * rotate(angle) * translate(-center)
+  of ScaleArea:
+    let room = vec2(e.image.width.float32,e.image.height.float32) - b.origin
+    let newSize = clamp(b.size + delta, vec2(1), room)
+    transform = translate(b.origin) * scale(newSize / b.size) * translate(-b.origin)
+  else:
+    let room = vec2(e.image.width.float32,e.image.height.float32) - b.origin - b.size
+    transform = translate(clamp(delta, -b.origin, room))
+  let pose = transform * e.gesturePose
+  if not e.hasFloating:
+    if pose == e.gesturePose: return
+    let source = e.image.liftSelection(e.initial)
+    e.layer = FloatingSelection(source: source, start: e.snapshot, origin: e.gesturePose)
+    e.image = source.background
+    e.refresh = true
+  elif pose == e.layer.pose: return
+  e.preview(pose)
 
 proc drag*(e: Editor, p: Vec2) =
   if p == e.last: return
@@ -280,34 +383,9 @@ proc drag*(e: Editor, p: Vec2) =
     y = floor(p.y).int
     sx = floor(e.start.x).int
     sy = floor(e.start.y).int
-    r = e.initial.bounds
   case e.gesture
-  of DragPixels, RotatePixels:
-    let b = e.before.region.bounds
-    var dx, dy: int
-    var angle: float32
-    if e.gesture == RotatePixels:
-      let center = vec2(b.x.float32+b.w.float32/2, b.y.float32+b.h.float32/2)
-      let a = e.start - center
-      let v = p - center
-      if v.lengthSq < 0.0001: return
-      angle = arctan2(a.x*v.y - a.y*v.x, dot(a,v))
-    else:
-      dx = clamp(x-sx, -b.x, e.image.width-b.x-b.w)
-      dy = clamp(y-sy, -b.y, e.image.height-b.y-b.h)
-    if dx == 0 and dy == 0 and abs(angle) < 0.00001:
-      e.restore(e.before)
-    else:
-      if e.lifted == nil: e.lifted = e.before.image.liftSelection(e.before.region)
-      (e.image, e.region) = e.lifted.transformed(dx, dy, angle)
-      e.refresh = true
+  of MoveArea, DragPixels, RotatePixels, ScaleArea: e.dragSelection(p)
   of Marquee: e.selection = area(min(x,sx), min(y,sy), abs(x-sx)+1, abs(y-sy)+1)
-  of MoveArea:
-    e.region.bounds = area(clamp(r.x + x - sx, 0, e.image.width - r.w),
-      clamp(r.y + y - sy, 0, e.image.height - r.h), r.w, r.h)
-  of ScaleArea:
-    e.region.bounds = area(r.x, r.y, clamp(r.w + x - sx, 1, e.image.width - r.x),
-      clamp(r.h + y - sy, 1, e.image.height - r.y))
   of Stroke:
     e.applySegment(e.last,p)
     e.refresh = true
@@ -316,22 +394,15 @@ proc drag*(e: Editor, p: Vec2) =
 
 proc finish*(e: Editor) =
   case e.gesture
-  of DragPixels, RotatePixels:
-    if e.region != e.before.region or e.before.image.data != e.image.data:
-      e.commit(e.before)
+  of MoveArea, DragPixels, RotatePixels, ScaleArea:
+    if e.hasFloating and e.layer.pose != e.gesturePose:
+      e.layer.past.add(e.gesturePose)
+      e.layer.future.setLen(0)
+    elif e.hasFloating and not e.hadLayer:
+      e.discardLayer()
   of Stroke:
     if e.before.image.data != e.image.data: e.commit(e.before)
-  of MoveArea, ScaleArea:
-    if e.floating == nil and e.selection != e.initial.bounds:
-      var old = e.snapshot
-      old.region = e.initial
-      let piece = e.image.extractRegion(e.initial)
-      e.image = e.image.copy()
-      e.image.fillRegion(e.initial,Clear)
-      e.image.placeImage(piece,e.selection)
-      e.commit(old)
   else: discard
   e.gesture = Idle
   e.stroke = nil
-  e.lifted = nil
   e.before = Snapshot()

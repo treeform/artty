@@ -194,7 +194,7 @@ proc placeImage*(img, piece: Image, target: Area) =
   img.draw(scaled, translate(vec2(target.x.float32,target.y.float32)))
 
 proc liftSelection*(img: Image, region: Region): LiftedSelection =
-  ## Keep the original samples for every preview within one drag.
+  ## Lift once, keeping the background and original samples separate until placement.
   let b = region.bounds
   img.requireInside(b)
   result = LiftedSelection(region: region, backdrop: img.copy(),
@@ -207,35 +207,50 @@ proc liftSelection*(img: Image, region: Region): LiftedSelection =
       for x in 0..<b.w:
         if region.contains(b.x+x, b.y+y): result.stencil[x,y] = White
 
-proc transformed*(lift: LiftedSelection, dx, dy: int, radians: float32):
-    tuple[image: Image, region: Region] =
-  ## Rotate around the selection center, translate in pixels, and clip to the canvas.
+proc floatingPaste*(img, piece: Image): LiftedSelection =
+  let bounds = area(0, 0, piece.width, piece.height)
+  LiftedSelection(region: Region(bounds: bounds), backdrop: img,
+    pixels: piece.copy(), stencil: newCanvas(bounds.w, bounds.h))
+
+proc background*(lift: LiftedSelection): Image = lift.backdrop
+
+proc project*(lift: LiftedSelection, transform: Mat3): tuple[pixels: Image, region: Region] =
+  ## Render only the transformed foreground, including its transparent holes.
   let
     b = lift.region.bounds
-    dest = vec2((b.x + dx).float32, (b.y + dy).float32)
     half = vec2(b.w.float32, b.h.float32) / 2
-    rotation = rotate(radians)
-    transform = translate(dest + half) * rotation * translate(-half)
-  result.image = lift.backdrop.copy()
-  result.image.draw(lift.pixels, transform)
-  if radians == 0 and b.x+dx >= 0 and b.y+dy >= 0 and
-      b.x+dx+b.w <= result.image.width and b.y+dy+b.h <= result.image.height:
-    result.region = Region(bounds: area(b.x+dx,b.y+dy,b.w,b.h), mask: lift.region.mask)
+    origin = transform * vec2(0)
+    center = transform * half
+    canvasSize = vec2(lift.backdrop.width.float32, lift.backdrop.height.float32)
+  if transform[0,1] == 0 and transform[1,0] == 0 and transform[0,0] > 0 and transform[1,1] > 0:
+    let size = transform * (half*2) - origin
+    let w = round(size.x).int
+    let h = round(size.y).int
+    let x = round(origin.x).int
+    let y = round(origin.y).int
+    if w > 0 and h > 0 and x >= 0 and y >= 0 and x+w <= lift.backdrop.width and
+        y+h <= lift.backdrop.height and (origin-vec2(x.float32,y.float32)).lengthSq < 0.000001 and
+        (size-vec2(w.float32,h.float32)).lengthSq < 0.000001 and
+        (lift.region.mask == nil or (w == b.w and h == b.h)):
+      result.region = Region(bounds: area(x,y,w,h), mask: lift.region.mask)
+      result.pixels = if w == b.w and h == b.h: lift.pixels else: lift.pixels.resize(w,h)
+      return
+  let
+    extent = abs(transform * vec2(half.x,0) - origin) + abs(transform * vec2(0,half.y) - origin)
+    lo = clamp(floor(center - extent) - vec2(1), vec2(0), canvasSize)
+    hi = clamp(ceil(center + extent) + vec2(1), vec2(0), canvasSize)
+  if hi.x <= lo.x or hi.y <= lo.y:
     return
   # Resample the geometric stencil separately so selected transparent pixels
   # and holes follow the same transformation as the paint.
-  let
-    extent = abs(rotation * vec2(half.x,0)) + abs(rotation * vec2(0,half.y))
-    canvasSize = vec2(result.image.width.float32, result.image.height.float32)
-    lo = clamp(floor(dest + half - extent) - vec2(1), vec2(0), canvasSize)
-    hi = clamp(ceil(dest + half + extent) + vec2(1), vec2(0), canvasSize)
-  if hi.x <= lo.x or hi.y <= lo.y: return
   let stencil = newImage((hi.x-lo.x).int, (hi.y-lo.y).int)
   stencil.draw(lift.stencil, translate(-lo) * transform)
   let trim = stencil.opaqueBounds()
   if trim.w == 0: return
   let bounds = area((lo.x+trim.x).int, (lo.y+trim.y).int, trim.w.int, trim.h.int)
   result.region.bounds = bounds
+  result.pixels = newImage(bounds.w, bounds.h)
+  result.pixels.draw(lift.pixels, translate(-vec2(bounds.x.float32, bounds.y.float32)) * transform)
   let mask = PixelMask(width: bounds.w, height: bounds.h,
     bits: newSeq[uint8](bounds.w*bounds.h))
   var solid = true
@@ -245,6 +260,19 @@ proc transformed*(lift: LiftedSelection, dx, dy: int, radians: float32):
       mask.bits[y*bounds.w+x] = uint8(selected)
       if not selected: solid = false
   if not solid: result.region.mask = mask
+
+proc transformed*(lift: LiftedSelection, dx, dy: int, radians: float32):
+    tuple[image: Image, region: Region] =
+  ## Rotate around the selection center, translate in pixels, and clip to the canvas.
+  let
+    b = lift.region.bounds
+    half = vec2(b.w.float32, b.h.float32) / 2
+    center = vec2((b.x+dx).float32, (b.y+dy).float32) + half
+    projected = lift.project(translate(center) * rotate(radians) * translate(-half))
+  result.image = lift.backdrop.copy()
+  result.region = projected.region
+  if projected.pixels != nil:
+    result.image.placeImage(projected.pixels, result.region.bounds)
 
 proc newBrushStroke*(image: Image): BrushStroke =
   ## Store the surface at mouse-down so overlapping segments respect opacity.

@@ -3,6 +3,7 @@ import ../src/artty
 import ../src/artty/editor
 import ../src/artty/selectionoutline
 from pixie import rect
+from vmath import `+`
 
 const
   red = rgbx(255,0,0,255)
@@ -124,6 +125,107 @@ suite "Selection outlines":
     check single.image.width == 1 and single.image.height == 1 and single.image[0,0].a == 255
 
 suite "Editor gestures":
+  test "releasing and picking up a selection restores every intermediate background":
+    for tool in [Select, DragTool]:
+      let e = newEditor()
+      let img = newCanvas(20,10,blue)
+      for x in 0..<img.width:
+        for y in 0..<img.height: img[x,y] = rgbx(uint8(7*x),uint8(13*y),80,255)
+      img[3,3] = rgbx(60,0,0,100)
+      img[4,3] = Clear
+      let source = area(2,2,4,3)
+      let piece = img.extractRegion(Region(bounds: source))
+      let background = img.copy()
+      background.fillRegion(Region(bounds: source),Clear)
+      e.replace(img)
+      e.selection = source
+      e.changeTool(tool)
+      var previous = source
+      for target in [area(4,3,4,3), area(13,5,4,3), source]:
+        e.down(vec2(previous.x.float32+0.5,previous.y.float32+0.5),false,false)
+        e.drag(vec2(target.x.float32+0.5,target.y.float32+0.5))
+        e.finish()
+        let expected = background.copy()
+        expected.placeImage(piece,target)
+        check e.hasFloating and e.selection == target
+        check e.image.data == background.data and e.composite().data == expected.data
+        check e.copyPixels().data == piece.data
+        previous = target
+      check e.composite().data == img.data and not e.dirty
+      e.placeFloating()
+      check not e.hasFloating and not e.canUndo and e.image.data == img.data
+
+  test "resize, rotate, move and cut share a single floating foreground":
+    let e = newEditor()
+    let img = newCanvas(28,20,blue)
+    for y in 2..5:
+      for x in 2..6: img[x,y] = red
+    img[4,4] = blue
+    let selected = img.connectedRegion(2,2,0)
+    let background = img.copy()
+    background.fillRegion(selected, Clear)
+    e.replace(img)
+    e.region = selected
+    e.changeTool(Select)
+    e.down(vec2(7,6),false,true)
+    e.drag(vec2(12,10))
+    e.finish()
+    e.changeTool(DragTool)
+    let b = e.selection
+    let center = vec2(b.x.float32+b.w.float32/2,b.y.float32+b.h.float32/2)
+    e.down(center+vec2(0,-7),false,true)
+    e.drag(center+vec2(7,-2))
+    e.finish()
+    let rotated = e.composite()
+    let rotatedPiece = e.copyPixels()
+    check e.image.data == background.data
+    for c in rotatedPiece.data: check c.b == 0
+    var found = false
+    for y in 0..<img.height:
+      for x in 0..<img.width:
+        if not found and e.region.contains(x,y):
+          let p = vec2(x.float32+0.5,y.float32+0.5)
+          e.down(p,false,false)
+          e.drag(p+vec2(12,2))
+          e.finish()
+          found = true
+    check found and e.copyPixels().data == rotatedPiece.data
+    e.undo()
+    check e.hasFloating and e.composite().data == rotated.data
+    e.redo()
+    e.clearPixels()
+    check not e.hasFloating and e.image.data == background.data
+    e.undo()
+    check e.image.data == img.data and e.region == selected
+
+  test "saved floating paste can move again, be canceled, or be placed and undone":
+    let e = newEditor()
+    let img = newCanvas(18,12,blue)
+    let piece = newCanvas(3,3,rgbx(60,0,0,100))
+    e.replace(img)
+    e.startPaste(piece)
+    e.changeTool(DragTool)
+    let b = e.selection
+    let p = vec2(b.x.float32+0.5,b.y.float32+0.5)
+    let saved = e.composite()
+    e.markSaved("test.png")
+    check e.hasFloating and not e.dirty
+    e.down(p,false,false)
+    e.drag(p+vec2(6,0))
+    e.finish()
+    check e.dirty and e.composite()[b.x,b.y] == blue and e.image.data == img.data
+    e.undo()
+    check not e.dirty and e.composite().data == saved.data
+    e.placeFloating()
+    check not e.hasFloating and not e.dirty and e.image.data == saved.data
+    e.undo()
+    check e.image.data == img.data and e.dirty
+    e.redo()
+    check e.image.data == saved.data and not e.dirty
+    e.startPaste(piece)
+    e.cancelFloating()
+    check not e.hasFloating and e.image.data == saved.data
+
   test "a rotated wand keeps its hole and clips at the canvas edge":
     let img = newCanvas(9,9,blue)
     for y in 0..2:
@@ -150,16 +252,17 @@ suite "Editor gestures":
     check e.gesture == Idle
     e.down(vec2(2.5,2.5),false,false)
     e.drag(vec2(10.5,3.5))
-    check e.image[2,2] == Clear and e.image[10,3] == red
-    check e.image[4,4] == blue and e.image[12,5] == blue
+    let preview = e.composite()
+    check preview[2,2] == Clear and preview[10,3] == red
+    check preview[4,4] == blue and preview[12,5] == blue
     check not e.region.contains(12,5)
     e.finish()
     e.undo()
-    check e.image.data == img.data and not e.region.contains(4,4) and not e.canUndo
+    check e.composite().data == img.data and not e.region.contains(4,4) and not e.canUndo
     e.redo()
     check e.selection == area(10,3,5,5)
 
-  test "rotate previews from original samples, commits on release and cancels on escape":
+  test "rotation previews from original samples and stays floating after release":
     let e = newEditor()
     let img = newCanvas(12,12,Clear)
     img[4,5] = red
@@ -169,26 +272,27 @@ suite "Editor gestures":
     e.changeTool(DragTool)
     e.down(vec2(5.5,1.5),false,true)
     e.drag(vec2(8.5,2.5))
-    let oblique = e.image.copy()
+    let oblique = e.composite()
     var soft = false
     for c in oblique.data:
       if c.a > 0 and c.a < 255: soft = true
     check soft
     e.drag(vec2(9.5,5.5))
-    check e.image[5,4] == red and e.image[5,6] == blue
+    let upright = e.composite()
+    check upright[5,4] == red and upright[5,6] == blue
     check e.selection == area(5,4,1,3) and e.region.contains(5,5)
     e.drag(vec2(8.5,2.5))
-    check e.image.data == oblique.data
+    check e.composite().data == oblique.data
     e.cancel()
     check e.image.data == img.data and e.selection == area(4,5,3,1) and not e.canUndo
     e.down(vec2(5.5,1.5),false,true)
     e.drag(vec2(8.5,2.5))
     e.finish()
-    check e.image.data == oblique.data and e.dirty
+    check e.composite().data == oblique.data and e.dirty and e.hasFloating
     e.undo()
-    check e.image.data == img.data and not e.canUndo
+    check e.composite().data == img.data and not e.canUndo
     e.redo()
-    check e.image.data == oblique.data
+    check e.composite().data == oblique.data
 
   test "left clicks extend a line and right click starts a separate chain":
     let e = newEditor()

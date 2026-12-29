@@ -20,16 +20,18 @@ On Windows, download the executable from [Releases](https://github.com/treeform/
 | Eyedropper · I | Click a pixel to pick its color and return to the brush. Click the hex value for a custom color. |
 | Clone · C | Right-click to sample a source. Left-click elsewhere to stamp it, or hold and drag to clone a stroke. Right-click again to sample a different source. Alt-click (Option-click on macOS) also samples. |
 | Smudge · S | Drag across an edge to pull and blend its colors. |
-| Select · V | Drag a rectangle. Drag inside to move its pixels, or pull the lower-right handle to resize. Release to apply. |
-| Drag / Rotate · M | Choose **Edit → Drag / Rotate** after making a box or wand selection. Drag inside the outline to move the pixels, or drag the round handle to rotate around the center. Release to apply, or press Esc during the drag to cancel. |
+| Select · V | Drag a rectangle. Drag inside to move its pixels, or pull the lower-right handle to resize. |
+| Drag / Rotate · M | Choose **Edit → Drag / Rotate** after making a box or wand selection. Drag inside the outline to move it, or drag the round handle to rotate around the center. |
 
 Click the brush size readout beside the slider to open **Brush settings**. Opacity sets stroke strength and hardness sets edge softness. Drag the sliders, or use Tab and the arrow keys for precise values. The bucket and wand share the **Tol** slider (0–255). Both match four-connected pixels against the clicked color, including alpha. The bucket also respects the active selection.
 
 Box and wand selections share a slowly moving dashed outline. It follows the selected pixels, including the edges of holes, and stays visible when you switch tools. Paint, draw lines, clone, smudge, or erase inside the selection. Press Esc to clear it.
 
-Rotating resamples the selection from its original pixels for that drag. Diagonal edges can soften, and pixels beyond the canvas are clipped. Each completed drag is one undo step.
+The first move, resize, or rotation lifts the selected pixels off their original spot. They float across mouse releases and tool switches between Select and Drag / Rotate. Moving them away reveals the background beneath each stop. All transforms sample the original selection, including transparent pixels and holes. Rotated edges may soften.
 
-**Edit → Cut, Copy, Paste** uses the system image clipboard (Ctrl+X/C/V, or Command on macOS). Copy or cut uses the selected pixels, or the whole image when there is no selection. A paste floats above the canvas. Drag inside to move it or drag its lower-right handle to resize it. Enter places it as one undoable edit and Esc cancels it. Saving or choosing a painting tool also places it. Large pastes start scaled to fit the canvas.
+Press **Enter** to place the floating selection or **Esc** to return it to its original spot. During a drag, Esc cancels just that gesture. Undo and Redo step through floating adjustments. Once placed, the whole move is one canvas edit. Starting another selection or switching to a painting tool also places it. Saving writes the visible result and leaves the selection floating.
+
+**Edit → Cut, Copy, Paste** uses the system image clipboard (Ctrl+X/C/V, or Command on macOS). Copy or cut uses the floating pixels, the selected area, or the whole image when there is no selection. A paste uses the same floating selection controls. Large pastes start scaled to fit the canvas.
 
 The top strip groups the painting tools, brush diameter, and color palette. Hover over a tool icon to see its name and shortcut in the status bar. File, Edit, Image, and View open command menus. Use the arrow keys to navigate an open menu, Enter to choose, or Escape to dismiss.
 

@@ -8,7 +8,7 @@ elif defined(macosx): import macicons
 type
   Command = enum None, NewFile, OpenFile, Save, SaveAs, Quit, UndoEdit, RedoEdit,
     SelectAll, ResizeCanvas, CropSelection, ToggleHand, ZoomIn, ZoomOut, FitView,
-    CutPixels, CopyPixels, PastePixels, PlacePaste, DropPaste, TransformSelection
+    CutPixels, CopyPixels, PastePixels, PlaceSelection, CancelSelection, TransformSelection
   AppMenu = enum NoMenu, FileMenu, EditMenu, ImageMenu, ViewMenu
   Panel = enum Closed, CanvasSize, NewCanvasSize, InkColor, DiscardChanges, Error, BrushSettings
   Studio = ref object
@@ -85,8 +85,8 @@ proc dispatch(s: Studio, cmd: Command, confirmed = false) =
     of PastePixels:
       e.startPaste(getClipboardImage())
       s.hand = false
-    of PlacePaste: e.commitPaste()
-    of DropPaste: e.cancelPaste()
+    of PlaceSelection: e.placeFloating()
+    of CancelSelection: e.cancelFloating()
     of TransformSelection: s.chooseTool(DragTool)
     of UndoEdit: e.undo()
     of RedoEdit: e.redo()
@@ -94,8 +94,8 @@ proc dispatch(s: Studio, cmd: Command, confirmed = false) =
     of CropSelection:
       if e.selection.w > 0: s.frameCanvas(e.selection)
     of SelectAll:
-      s.chooseTool(Select)
-      e.selection = area(0, 0, e.image.width, e.image.height)
+      s.hand = false
+      e.selectAll()
     of ToggleHand: s.hand = not s.hand
     of ZoomIn: s.zoomAt(ZoomStep, vec2(0))
     of ZoomOut: s.zoomAt(1 / ZoomStep, vec2(0))
@@ -123,8 +123,7 @@ proc dispatch(s: Studio, cmd: Command, confirmed = false) =
           if fileExists(png):
             raise newException(ValueError, "Choose the existing PNG in Save As to replace it.")
           path = png
-      e.commitPaste()
-      e.image.savePng(path)
+      e.composite().savePng(path)
       e.markSaved(path)
       e.notice = "Saved " & path.extractFilename
   except CatchableError as ex:
@@ -136,8 +135,8 @@ proc hotkeys(s: Studio) =
   let e = s.e
   if s.panel != Closed: return
   if w.buttonPressed[KeyEscape]:
-    if e.floating != nil: e.cancelPaste()
-    elif e.gesture != Idle: e.cancel()
+    if e.gesture != Idle: e.cancel()
+    elif e.hasFloating: e.cancelFloating()
     elif e.lineFrom.isSome: e.lineFrom = none(Vec2)
     else: e.selection = Area()
     return
@@ -157,8 +156,8 @@ proc hotkeys(s: Studio) =
       if shift: e.redo() else: e.undo()
     elif w.buttonPressed[KeyY]: e.redo()
     elif w.buttonPressed[KeyA]:
-      s.chooseTool(Select)
-      e.selection = area(0, 0, e.image.width, e.image.height)
+      s.hand = false
+      e.selectAll()
   else:
     if w.buttonPressed[KeyH]: s.hand = not s.hand
     const keys = [KeyB, KeyL, KeyI, KeyC, KeyS, KeyV, KeyE, KeyG, KeyW, KeyM]
@@ -167,29 +166,29 @@ proc hotkeys(s: Studio) =
     if w.buttonPressed[KeyLeftBracket]: e.diameter = max(1, e.diameter - 1)
     if w.buttonPressed[KeyRightBracket]: e.diameter = min(MaxBrush, e.diameter + 1)
     if w.buttonPressed[KeyEnter]:
-      if e.floating != nil: e.commitPaste()
+      if e.hasFloating: e.placeFloating()
       elif e.tool == Select and e.selection.w > 0: s.frameCanvas(e.selection)
 
 const
   MenuNames: array[AppMenu, string] = ["", "File", "Edit", "Image", "View"]
   MenuItems: array[AppMenu, seq[Command]] = [
-    @[], @[NewFile, OpenFile, Save, SaveAs, Quit], @[UndoEdit, RedoEdit, CutPixels, CopyPixels, PastePixels, SelectAll, TransformSelection, PlacePaste, DropPaste],
+    @[], @[NewFile, OpenFile, Save, SaveAs, Quit], @[UndoEdit, RedoEdit, CutPixels, CopyPixels, PastePixels, SelectAll, TransformSelection, PlaceSelection, CancelSelection],
     @[ResizeCanvas, CropSelection], @[ToggleHand, ZoomIn, ZoomOut, FitView]]
   ModKey = when defined(macosx): "Cmd+" else: "Ctrl+"
   Titles: array[Command, string] = ["", "New…", "Open…", "Save", "Save As…", "Quit",
     "Undo", "Redo", "Select All", "Canvas Size…", "Crop Selection", "Pan",
-    "Zoom In", "Zoom Out", "Fit Canvas", "Cut", "Copy", "Paste", "Place Paste", "Cancel Paste", "Drag / Rotate"]
+    "Zoom In", "Zoom Out", "Fit Canvas", "Cut", "Copy", "Paste", "Place Selection", "Cancel Selection", "Drag / Rotate"]
   Keys: array[Command, string] = ["", ModKey & "N", ModKey & "O", ModKey & "S",
     ModKey & "Shift+S", "", ModKey & "Z", ModKey & "Shift+Z", ModKey & "A",
     "", "Enter", "H", "+", "−", "0", ModKey & "X", ModKey & "C", ModKey & "V", "Enter", "Esc", "M"]
 
 proc available(s: Studio, command: Command): bool =
   case command
-  of PlacePaste, DropPaste: s.e.floating != nil
-  of UndoEdit: s.e.canUndo or s.e.floating != nil
+  of PlaceSelection, CancelSelection: s.e.hasFloating
+  of UndoEdit: s.e.canUndo
   of RedoEdit: s.e.canRedo
   of TransformSelection: s.e.selection.w > 0
-  of CropSelection: s.e.selection.w > 0 and s.e.floating == nil
+  of CropSelection: s.e.selection.w > 0
   of ZoomIn: s.zoom < MaxZoom
   of ZoomOut: s.zoom > MinZoom
   else: true
@@ -579,7 +578,7 @@ proc board(s: Studio, active: bool) =
   sk.label(rect(8,foot,max(0'f,min(109'f, sk.size.x-NavWidth-12)),Footer), $e.image.width & " × " & $e.image.height & " px", Muted,"Small")
   let msg = if s.hint.len > 0: s.hint
     elif s.hand: "Drag to pan · Scroll to zoom"
-    elif e.floating != nil: "Drag to move or resize · Enter to place · Esc to cancel"
+    elif e.hasFloating: "Floating selection · Enter to place · Esc to cancel"
     elif e.notice.len > 0: e.notice
     elif e.tool == DragTool and e.selection.w == 0: "Select an area with the box (V) or wand (W)"
     elif e.tool == Line and e.lineFrom.isSome:
