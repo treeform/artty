@@ -24,7 +24,7 @@ On Windows, download the executable from [Releases](https://github.com/treeform/
 
 Click the brush size readout beside the slider to open **Brush settings**. Opacity sets stroke strength and hardness sets edge softness. Drag the sliders, or use Tab and the arrow keys for precise values. The bucket and wand share the **Tol** slider (0–255). Both match four-connected pixels against the clicked color, including alpha. The bucket also respects the active selection.
 
-Rectangle and wand selections stay active when switching tools. Paint, draw lines, clone, smudge, or erase inside them. Press Esc to clear the selection.
+Box and wand selections share a slowly moving dashed outline. It follows the selected pixels, including the edges of holes, and stays visible when you switch tools. Paint, draw lines, clone, smudge, or erase inside the selection. Press Esc to clear it.
 
 **Edit → Cut, Copy, Paste** uses the system image clipboard (Ctrl+X/C/V, or Command on macOS). Copy or cut uses the selected pixels, or the whole image when there is no selection. A paste floats above the canvas. Drag inside to move it or drag its lower-right handle to resize it. Enter places it as one undoable edit and Esc cancels it. Saving or choosing a painting tool also places it. Large pastes start scaled to fit the canvas.
 

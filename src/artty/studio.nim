@@ -1,6 +1,7 @@
 import std/[math, options, os, strutils]
 import pixie, silky
-import painting, editor, controls, capture
+from silky/frames import frameMilliseconds
+import painting, editor, controls, capture, selectionoutline
 when defined(windows): import winicons
 
 type
@@ -21,8 +22,11 @@ type
     panButton: Button
     texture: uint32
     overlayTexture: uint32
-    overlaySource, outline: Image
-    outlineMask: PixelMask
+    overlaySource: Image
+    outline: SelectionOutline
+    outlineTexture: uint32
+    outlineRegion: Region
+    outlineRect, outlineView: Rect
     dimensions: IVec2
     tipDrag, tipFocus: int
     fields: array[2,string]
@@ -395,22 +399,44 @@ proc upload(s: Studio) =
   s.sk.uploadTextureRows(s.texture,img,0,img.height)
   s.e.refresh = false
 
-proc drawOverlay(s: Studio, destination: Rect) =
-  let e = s.e
-  if s.outlineMask != e.region.mask:
-    s.outlineMask = e.region.mask
-    s.outline = if s.outlineMask == nil: nil else: s.outlineMask.maskOutline()
-  let src = if e.floating != nil: e.floating else: s.outline
+proc drawFloating(s: Studio, destination: Rect) =
+  let src = s.e.floating
   if src != s.overlaySource:
     if s.overlayTexture != 0: s.sk.deleteTexture(s.overlayTexture)
     s.overlayTexture = 0
     if src != nil:
-      s.overlayTexture = s.sk.allocateTexture(src.width,src.height,nearest = e.floating == nil)
+      s.overlayTexture = s.sk.allocateTexture(src.width,src.height)
       s.sk.uploadTextureRows(s.overlayTexture,src,0,src.height)
     s.overlaySource = src
   if src != nil:
     s.sk.drawTexture(s.overlayTexture,destination.xy,destination.wh,
       vec2(src.width.float32,src.height.float32))
+
+proc drawSelection(s: Studio, destination, viewport: Rect) =
+  let region = s.e.region
+  if s.outlineRegion != region or s.outlineRect != destination or s.outlineView != viewport:
+    s.outlineRegion = region
+    s.outlineRect = destination
+    s.outlineView = viewport
+    let previous = if s.outline == nil: nil else: s.outline.image
+    s.outline = buildOutline(region, destination, viewport)
+    let img = s.outline.image
+    if s.outlineTexture != 0 and
+        (img == nil or img.width != previous.width or img.height != previous.height):
+      s.sk.deleteTexture(s.outlineTexture)
+      s.outlineTexture = 0
+    if img != nil and s.outlineTexture == 0:
+      s.outlineTexture = s.sk.allocateTexture(img.width, img.height, nearest = true)
+  if s.outlineTexture == 0: return
+  let
+    img = s.outline.image
+    now = frameMilliseconds()
+    phase = ((now div StepMs) mod Period).int
+  if s.outline.setPhase(phase):
+    s.sk.uploadTextureRows(s.outlineTexture, img, 0, img.height)
+  let size = vec2(img.width.float32, img.height.float32)
+  s.sk.drawTexture(s.outlineTexture, s.outline.origin, size, size)
+  s.sk.requestFrame(StepMs - (now mod StepMs).int)
 
 const NavWidth = 165'f
 
@@ -513,15 +539,12 @@ proc board(s: Studio, active: bool) =
     sk.outline(rect(fromPoint - vec2(2), vec2(5)), Ink)
   sk.popClipRect()
   let selected = selectionRect()
-  s.drawOverlay(selected)
-  if e.selection.w > 0:
-    if e.region.mask == nil:
-      sk.outline(rect(selected.xy-vec2(1),selected.wh+vec2(2)),Paper)
-      sk.outline(selected,Forest)
-    if e.tool == Select:
-      let g = grip(selected)
-      sk.drawRect(g.xy,g.wh,Forest)
-      sk.drawRect(g.xy+vec2(2),g.wh-vec2(4),Paper)
+  s.drawFloating(selected)
+  s.drawSelection(selected, board)
+  if e.selection.w > 0 and e.tool == Select:
+    let g = grip(selected)
+    sk.drawRect(g.xy,g.wh,Forest)
+    sk.drawRect(g.xy+vec2(2),g.wh-vec2(4),Paper)
   if e.tool == CloneBrush and e.hasAnchor:
     let pos = origin + e.anchor*scale
     sk.drawRect(pos-vec2(6,1), vec2(13,2), Orange)
@@ -713,6 +736,7 @@ proc runStudio*() =
   defer:
     if s.texture != 0: s.sk.deleteTexture(s.texture)
     if s.overlayTexture != 0: s.sk.deleteTexture(s.overlayTexture)
+    if s.outlineTexture != 0: s.sk.deleteTexture(s.outlineTexture)
   s.sk.theme.textColor = Ink
   s.sk.theme.frameFocusColor = rgbx(194,247,224,255)
   s.sk.theme.textboxPatch = 6

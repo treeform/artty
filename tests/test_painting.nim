@@ -1,6 +1,8 @@
 import std/[options, os, tempfiles, unittest]
 import ../src/artty
 import ../src/artty/editor
+import ../src/artty/selectionoutline
+from pixie import rect
 
 const
   red = rgbx(255,0,0,255)
@@ -61,6 +63,65 @@ suite "Painting library":
     img[2,3] = blue
     img.savePng(dest)
     check loadCanvas(dest).data == img.data
+
+suite "Selection outlines":
+  test "box and wand share marching dashes around outside edges and holes":
+    let img = newCanvas(10,10,red)
+    img[5,5] = blue
+    let original = img.copy()
+    let wand = img.connectedRegion(0,0,0)
+    let box = Region(bounds: wand.bounds)
+    for size in [20, 40]:
+      let r = rect(0, 0, size.float32, size.float32)
+      let border = buildOutline(box, r, r)
+      let shape = buildOutline(wand, r, r)
+      check border.setPhase(0) and shape.setPhase(0)
+      let frame = shape.image.copy()
+      for phase in 1..Period:
+        check border.setPhase(phase) and shape.setPhase(phase)
+        for i in 0..<size:
+          check shape.image[i,0] == border.image[i,0]
+          check shape.image[size-1,i] == border.image[size-1,i]
+          check shape.image[i,size-1] == border.image[i,size-1]
+          check shape.image[0,i] == border.image[0,i]
+        check shape.image[1,1] == Clear and shape.image[size div 2,size div 2] == Clear
+        check shape.image[size div 2,size div 2-1].a == 255
+        check shape.image[size div 2,size div 2-2] == Clear
+        if phase == 1:
+          check shape.image[4,0] == frame[3,0] and shape.image[4,0] != frame[4,0]
+        if phase == Period div 2:
+          check shape.image[size div 2,size div 2-1] != frame[size div 2,size div 2-1]
+      check shape.image.data == frame.data
+      check not shape.setPhase(0)
+    check original.data == img.data
+
+  test "panning across the outline does not create a border at the viewport edge":
+    let img = newCanvas(10,10,red)
+    img[1,1] = blue
+    for region in [img.connectedRegion(0,0,0), Region(bounds: area(0,0,10,10))]:
+      let projected = rect(0,0,100,100)
+      check buildOutline(region, projected, rect(30,30,20,20)).image == nil
+      let clipped = buildOutline(region, projected, rect(70,70,60,60))
+      check clipped.image.width == 30 and clipped.image.height == 30
+      check clipped.image[0,0] == Clear and clipped.image[0,18] == Clear
+      check clipped.image[29,18].a == 255 and clipped.image[18,29].a == 255
+    check buildOutline(Region(), rect(0,0,0,0), rect(0,0,20,20)).image == nil
+
+  test "thin wand branches and diagonal contacts keep their exact boundary":
+    let img = newCanvas(8,6,blue)
+    let rows = ["xxxx....", "x..xxx..", "xx.x.x..", ".xx..xxx", "..xxxx.x", ".....xxx"]
+    for y, row in rows:
+      for x, c in row:
+        if c == 'x': img[x,y] = red
+    let wand = img.connectedRegion(0,0,0)
+    let outline = buildOutline(wand, rect(0,0,8,6), rect(0,0,8,6))
+    for y in 0..<6:
+      for x in 0..<8:
+        let edge = wand.contains(x,y) and not (wand.contains(x-1,y) and
+          wand.contains(x+1,y) and wand.contains(x,y-1) and wand.contains(x,y+1))
+        check (outline.image[x,y].a != 0) == edge
+    let single = buildOutline(Region(bounds: area(0,0,1,1)), rect(2,2,0.3,0.3), rect(0,0,8,6))
+    check single.image.width == 1 and single.image.height == 1 and single.image[0,0].a == 255
 
 suite "Editor gestures":
   test "left clicks extend a line and right click starts a separate chain":
