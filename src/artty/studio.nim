@@ -5,9 +5,10 @@ when defined(windows): import winicons
 
 type
   Command = enum None, NewFile, OpenFile, Save, SaveAs, Quit, UndoEdit, RedoEdit,
-    SelectAll, ResizeCanvas, CropSelection, ToggleHand, ZoomIn, ZoomOut, FitView
+    SelectAll, ResizeCanvas, CropSelection, ToggleHand, ZoomIn, ZoomOut, FitView,
+    CutPixels, CopyPixels, PastePixels, PlacePaste, DropPaste
   AppMenu = enum NoMenu, FileMenu, EditMenu, ImageMenu, ViewMenu
-  Panel = enum Closed, CanvasSize, NewCanvasSize, InkColor, DiscardChanges, Error
+  Panel = enum Closed, CanvasSize, NewCanvasSize, InkColor, DiscardChanges, Error, BrushSettings
   Studio = ref object
     e: Editor
     window: Window
@@ -19,7 +20,11 @@ type
     pan, lastPanPoint: Vec2
     panButton: Button
     texture: uint32
+    overlayTexture: uint32
+    overlaySource, outline: Image
+    outlineMask: PixelMask
     dimensions: IVec2
+    tipDrag, tipFocus: int
     fields: array[2,string]
     message, dropped: string
     menu: AppMenu
@@ -67,11 +72,21 @@ proc dispatch(s: Studio, cmd: Command, confirmed = false) =
   try:
     case cmd
     of None: discard
+    of CutPixels, CopyPixels:
+      let piece = e.copyPixels()
+      setClipboardImage(piece)
+      if cmd == CutPixels: e.clearPixels()
+      e.notice = if cmd == CutPixels: "Cut to clipboard" else: "Copied to clipboard"
+    of PastePixels:
+      e.startPaste(getClipboardImage())
+      s.hand = false
+    of PlacePaste: e.commitPaste()
+    of DropPaste: e.cancelPaste()
     of UndoEdit: e.undo()
     of RedoEdit: e.redo()
     of ResizeCanvas: s.showSize(CanvasSize)
     of CropSelection:
-      if e.tool == Select and e.selection.w > 0: s.frameCanvas(e.selection)
+      if e.selection.w > 0: s.frameCanvas(e.selection)
     of SelectAll:
       s.chooseTool(Select)
       e.selection = area(0, 0, e.image.width, e.image.height)
@@ -102,6 +117,7 @@ proc dispatch(s: Studio, cmd: Command, confirmed = false) =
           if fileExists(png):
             raise newException(ValueError, "Choose the existing PNG in Save As to replace it.")
           path = png
+      e.commitPaste()
       e.image.savePng(path)
       e.markSaved(path)
       e.notice = "Saved " & path.extractFilename
@@ -114,7 +130,9 @@ proc hotkeys(s: Studio) =
   let e = s.e
   if s.panel != Closed: return
   if w.buttonPressed[KeyEscape]:
-    if e.gesture != Idle: e.cancel() else: e.selection = Area()
+    if e.floating != nil: e.cancelPaste()
+    elif e.gesture != Idle: e.cancel()
+    else: e.selection = Area()
     return
   if e.gesture != Idle: return
   let
@@ -125,6 +143,9 @@ proc hotkeys(s: Studio) =
     if w.buttonPressed[KeyO]: s.command = OpenFile
     elif w.buttonPressed[KeyN]: s.command = NewFile
     elif w.buttonPressed[KeyS]: s.command = if shift: SaveAs else: Save
+    elif w.buttonPressed[KeyC]: s.command = CopyPixels
+    elif w.buttonPressed[KeyX]: s.command = CutPixels
+    elif w.buttonPressed[KeyV]: s.command = PastePixels
     elif w.buttonPressed[KeyZ]:
       if shift: e.redo() else: e.undo()
     elif w.buttonPressed[KeyY]: e.redo()
@@ -133,32 +154,34 @@ proc hotkeys(s: Studio) =
       e.selection = area(0, 0, e.image.width, e.image.height)
   else:
     if w.buttonPressed[KeyH]: s.hand = not s.hand
-    const keys = [KeyB, KeyL, KeyI, KeyC, KeyS, KeyV]
+    const keys = [KeyB, KeyL, KeyI, KeyC, KeyS, KeyV, KeyE, KeyG, KeyW]
     for tool in Tool:
       if w.buttonPressed[keys[tool.ord]]: s.chooseTool(tool)
     if w.buttonPressed[KeyLeftBracket]: e.diameter = max(1, e.diameter - 1)
     if w.buttonPressed[KeyRightBracket]: e.diameter = min(MaxBrush, e.diameter + 1)
-    if w.buttonPressed[KeyEnter] and e.tool == Select and e.selection.w > 0:
-      s.frameCanvas(e.selection)
+    if w.buttonPressed[KeyEnter]:
+      if e.floating != nil: e.commitPaste()
+      elif e.tool == Select and e.selection.w > 0: s.frameCanvas(e.selection)
 
 const
   MenuNames: array[AppMenu, string] = ["", "File", "Edit", "Image", "View"]
   MenuItems: array[AppMenu, seq[Command]] = [
-    @[], @[NewFile, OpenFile, Save, SaveAs, Quit], @[UndoEdit, RedoEdit, SelectAll],
+    @[], @[NewFile, OpenFile, Save, SaveAs, Quit], @[UndoEdit, RedoEdit, CutPixels, CopyPixels, PastePixels, SelectAll, PlacePaste, DropPaste],
     @[ResizeCanvas, CropSelection], @[ToggleHand, ZoomIn, ZoomOut, FitView]]
   ModKey = when defined(macosx): "Cmd+" else: "Ctrl+"
   Titles: array[Command, string] = ["", "New…", "Open…", "Save", "Save As…", "Quit",
     "Undo", "Redo", "Select All", "Canvas Size…", "Crop Selection", "Pan",
-    "Zoom In", "Zoom Out", "Fit Canvas"]
+    "Zoom In", "Zoom Out", "Fit Canvas", "Cut", "Copy", "Paste", "Place Paste", "Cancel Paste"]
   Keys: array[Command, string] = ["", ModKey & "N", ModKey & "O", ModKey & "S",
     ModKey & "Shift+S", "", ModKey & "Z", ModKey & "Shift+Z", ModKey & "A",
-    "", "Enter", "H", "+", "−", "0"]
+    "", "Enter", "H", "+", "−", "0", ModKey & "X", ModKey & "C", ModKey & "V", "Enter", "Esc"]
 
 proc available(s: Studio, command: Command): bool =
   case command
-  of UndoEdit: s.e.canUndo
+  of PlacePaste, DropPaste: s.e.floating != nil
+  of UndoEdit: s.e.canUndo or s.e.floating != nil
   of RedoEdit: s.e.canRedo
-  of CropSelection: s.e.tool == Select and s.e.selection.w > 0
+  of CropSelection: s.e.selection.w > 0 and s.e.floating == nil
   of ZoomIn: s.zoom < MaxZoom
   of ZoomOut: s.zoom > MinZoom
   else: true
@@ -285,33 +308,49 @@ proc toolbar(s: Studio, active: bool) =
   sk.drawRect(vec2(0,Header),vec2(width,height),Paper)
   sk.drawRect(vec2(0,Header+height-1),vec2(width,1),Edge)
   for tool in Tool:
-    let r = rect(5+tool.ord.float32*29,Header+5,28,29)
+    let r = rect(5+tool.ord.float32*27,Header+5,26,29)
     if active and sk.mousePos.overlaps(r):
       s.hint = Names[tool] & " (" & Shortcuts[tool] & ")"
     if sk.toolTile(r,tool,e.tool,active,not s.hand): s.chooseTool(tool)
-  sk.drawRect(vec2(185,Header+7),vec2(1,25),Edge)
   let
+    narrow = width < 420
     compact = height > Bar
-    sliderWidth = clamp(width-255, 16'f, 65'f)
-    track = rect(195,Header+20,sliderWidth,2)
-    scrub = rect(190,Header+4,sliderWidth+10,32)
-    k = sqrt((e.diameter-1).float32 / (MaxBrush-1).float32)
+    settingsX = if narrow: 10'f else: 263'f
+    settingsY = if narrow: Header+Bar else: Header
+    matching = e.tool in {Wand,Bucket}
+    track = rect(settingsX,settingsY+20,63,2)
+    scrub = rect(settingsX-5,settingsY+4,73,32)
+    k = if matching: e.tolerance.float32/255
+        else: sqrt((e.diameter-1).float32 / (MaxBrush-1).float32)
+    readout = rect(settingsX+70,settingsY+4,70,32)
+  if not narrow: sk.drawRect(vec2(settingsX-10,Header+7),vec2(1,25),Edge)
   sk.drawRect(track.xy,track.wh,Edge)
   sk.drawRect(track.xy,vec2(k*track.w,2),Forest)
   sk.drawRect(vec2(track.x+k*track.w-2,track.y-5),vec2(5,12),Ink)
-  sk.label(rect(track.x+track.w+7,Header,46,Bar),$e.diameter & " px",Muted,"Small")
+  if matching:
+    sk.label(readout,"Tol " & $e.tolerance,Ink,"Small")
+  else:
+    if sk.button(readout,$e.diameter & " px  ",Quiet,active=active):
+      s.tipDrag = 0
+      s.tipFocus = 0
+      s.panel = BrushSettings
+      s.message = ""
+    sk.drawImage("chevron", vec2(readout.x+readout.w-16,readout.y+8), Muted)
+  if active and sk.mousePos.overlaps(readout):
+    s.hint = if matching: "Color tolerance (0–255)" else: "Brush size, opacity and hardness"
   if active and sk.mousePos.overlaps(scrub):
-    s.hint = "Brush size  ([ / ])"
+    s.hint = if matching: "Color tolerance (0–255)" else: "Brush size ([ / ])"
     sk.cursor = Cursor(kind: ResizeLeftRightCursor)
     if sk.buttonPressed[MouseLeft]: s.sizing = true
   if s.sizing:
     let t = clamp((sk.mousePos.x-track.x)/track.w,0'f,1'f)
-    e.diameter = 1 + round(t*t*(MaxBrush-1).float32).int
+    if matching: e.tolerance = round(t*255).int
+    else: e.diameter = 1 + round(t*t*(MaxBrush-1).float32).int
     if not sk.buttonDown[MouseLeft]: s.sizing = false
 
   let
-    x = if compact: 6'f else: 324'f
-    y = if compact: Header+Bar else: Header
+    x = if compact: 6'f else: 418'f
+    y = Header+height-Bar
     chip = rect(x,y+5,76,30)
     hex = e.ink.color.toHtmlHex
     origin = vec2(x+82,y+4)
@@ -340,7 +379,7 @@ proc toolbar(s: Studio, active: bool) =
       s.hint = value
       sk.cursor = Cursor(kind: PointerCursor)
       if sk.buttonPressed[MouseLeft]: e.ink = color
-  if not compact and width >= 672:
+  if not compact and width >= 752:
     sk.drawRect(vec2(x+259,y+7),vec2(1,25),Edge)
     s.icon(rect(x+266,y+5,29,29),"canvas",ResizeCanvas,active)
     s.icon(rect(x+296,y+5,29,29),"crop",CropSelection,active)
@@ -354,6 +393,23 @@ proc upload(s: Studio) =
     s.dimensions = size
   s.sk.uploadTextureRows(s.texture,img,0,img.height)
   s.e.refresh = false
+
+proc drawOverlay(s: Studio, destination: Rect) =
+  let e = s.e
+  if s.outlineMask != e.region.mask:
+    s.outlineMask = e.region.mask
+    s.outline = if s.outlineMask == nil: nil else: s.outlineMask.maskOutline()
+  let src = if e.floating != nil: e.floating else: s.outline
+  if src != s.overlaySource:
+    if s.overlayTexture != 0: s.sk.deleteTexture(s.overlayTexture)
+    s.overlayTexture = 0
+    if src != nil:
+      s.overlayTexture = s.sk.allocateTexture(src.width,src.height,nearest = e.floating == nil)
+      s.sk.uploadTextureRows(s.overlayTexture,src,0,src.height)
+    s.overlaySource = src
+  if src != nil:
+    s.sk.drawTexture(s.overlayTexture,destination.xy,destination.wh,
+      vec2(src.width.float32,src.height.float32))
 
 const NavWidth = 165'f
 
@@ -447,24 +503,28 @@ proc board(s: Studio, active: bool) =
   if e.refresh: s.upload()
   sk.drawTexture(s.texture,origin,size,pixels)
   sk.popClipRect()
-  if e.selection.w > 0 and e.tool == Select:
-    let r = selectionRect()
-    sk.outline(rect(r.xy-vec2(1),r.wh+vec2(2)),Paper)
-    sk.outline(r,Forest)
-    let g = grip(r)
-    sk.drawRect(g.xy,g.wh,Forest)
-    sk.drawRect(g.xy+vec2(2),g.wh-vec2(4),Paper)
+  let selected = selectionRect()
+  s.drawOverlay(selected)
+  if e.selection.w > 0:
+    if e.region.mask == nil:
+      sk.outline(rect(selected.xy-vec2(1),selected.wh+vec2(2)),Paper)
+      sk.outline(selected,Forest)
+    if e.tool == Select:
+      let g = grip(selected)
+      sk.drawRect(g.xy,g.wh,Forest)
+      sk.drawRect(g.xy+vec2(2),g.wh-vec2(4),Paper)
   if e.tool == CloneBrush and e.hasAnchor:
     let pos = origin + e.anchor*scale
     sk.drawRect(pos-vec2(6,1), vec2(13,2), Orange)
     sk.drawRect(pos-vec2(1,6), vec2(2,13), Orange)
-  if active and onSheet and e.tool in {Brush, Line, CloneBrush, SmudgeBrush} and
+  if active and onSheet and e.tool in {Brush, Line, CloneBrush, SmudgeBrush, Eraser} and
       not handDrag and not panning:
     sk.brushRing(sk.mousePos, e.diameter.float32 * scale / 2)
   sk.popClipRect()
   sk.label(rect(8,foot,max(0'f,min(109'f, sk.size.x-NavWidth-12)),Footer), $e.image.width & " × " & $e.image.height & " px", Muted,"Small")
   let msg = if s.hint.len > 0: s.hint
     elif s.hand: "Drag to pan · Scroll to zoom"
+    elif e.floating != nil: "Drag to move or resize · Enter to place · Esc to cancel"
     elif e.notice.len > 0: e.notice
     elif e.tool == Select and e.selection.w > 0:
       $e.selection.w & " × " & $e.selection.h & " px   ·   Drag to move or pull the corner"
@@ -478,7 +538,56 @@ proc closePanel(s: Studio) =
     if field in textBoxStates: textBoxStates.del(field)
   s.window.runeInputEnabled = false
 
+proc brushPopup(s: Studio) =
+  let
+    sk = s.sk
+    w = s.window
+    width = min(246'f, sk.size.x)
+    anchor = if sk.size.x < 420: vec2(78,Header+Bar*2) else: vec2(331,Header+Bar)
+    pos = vec2(clamp(anchor.x,0'f,sk.size.x-width), min(anchor.y, max(0'f,sk.size.y-114)))
+    panel = rect(pos,vec2(width,114))
+  sk.drawRect(panel.xy,panel.wh,Paper)
+  sk.outline(panel,Edge)
+  if w.buttonPressed[KeyEscape] or w.buttonPressed[KeyEnter] or
+      (sk.buttonPressed[MouseLeft] and not sk.mousePos.overlaps(panel)):
+    s.closePanel()
+    return
+  if w.buttonPressed[KeyTab]: s.tipFocus = (s.tipFocus+1) mod 3
+  sk.label(rect(pos.x+10,pos.y+3,width-20,20),"Brush settings",Ink,"Small")
+  for i, label in ["Size", "Opacity", "Hardness"]:
+    let
+      row = rect(pos.x+8,pos.y+25+i.float32*28,width-16,28)
+      track = rect(row.x+65,row.y+13,max(1'f,row.w-118),3)
+      lo = if i == 0: 1 else: 0
+      hi = if i == 0: MaxBrush else: 100
+    var value = [s.e.diameter,s.e.opacity,s.e.hardness][i]
+    if sk.mousePos.overlaps(row):
+      sk.cursor = Cursor(kind: ResizeLeftRightCursor)
+      if sk.buttonPressed[MouseLeft]:
+        s.tipDrag = i+1
+        s.tipFocus = i
+    if s.tipDrag == i+1:
+      let t = clamp((sk.mousePos.x-track.x)/track.w,0'f,1'f)
+      value = lo + round(t*(hi-lo).float32).int
+      if not w.buttonDown[MouseLeft]: s.tipDrag = 0
+    if s.tipFocus == i:
+      if w.buttonPressed[KeyLeft]: value = max(lo,value-1)
+      if w.buttonPressed[KeyRight]: value = min(hi,value+1)
+    case i
+    of 0: s.e.diameter = value
+    of 1: s.e.opacity = value
+    else: s.e.hardness = value
+    let filled = track.w*(value-lo).float32/(hi-lo).float32
+    sk.label(row,label,if s.tipFocus == i: Ink else: Muted,"Small")
+    sk.drawRect(track.xy,track.wh,Edge)
+    sk.drawRect(track.xy,vec2(filled,track.h),Forest)
+    sk.drawRect(vec2(track.x+filled-2,track.y-4),vec2(4,11),Ink)
+    sk.label(row,$value & (if i == 0: " px" else: "%"),Ink,"Small",RightAlign)
+
 proc dialog(s: Studio) =
+  if s.panel == BrushSettings:
+    s.brushPopup()
+    return
   let
     sk = s.sk
     w = s.window
@@ -592,6 +701,7 @@ proc runStudio*() =
   s.sk = newSilky(w,assets(),max(1'f,w.contentScale))
   defer:
     if s.texture != 0: s.sk.deleteTexture(s.texture)
+    if s.overlayTexture != 0: s.sk.deleteTexture(s.overlayTexture)
   s.sk.theme.textColor = Ink
   s.sk.theme.frameFocusColor = rgbx(194,247,224,255)
   s.sk.theme.textboxPatch = 6

@@ -1,6 +1,6 @@
 ## Artty uses Pixie's premultiplied RGBA images. Coordinates are pixels.
 import std/[math, os, tempfiles]
-import pixie
+import pixie, pixie/blends
 export Image, ColorRGBX, rgbx, Vec2, vec2, `[]`, `[]=`, copy
 
 const
@@ -13,6 +13,19 @@ type
   Area* = object
     ## Integer rectangle. Right and bottom edges are exclusive.
     x*, y*, w*, h*: int
+  PixelMask* = ref object
+    width, height: int
+    bits: seq[uint8]
+  Region* = object
+    ## Empty bounds mean unrestricted painting. A nil mask is a rectangle.
+    bounds*: Area
+    mask*: PixelMask
+  BrushTip* = object
+    diameter*: int = 16
+    opacity*, hardness*: float32 = 1
+  BrushStroke* = ref object
+    original: Image
+    coverage: seq[uint8]
   RetouchMode* = enum Clone, Smudge
 
 func area*(x, y, w, h: int): Area =
@@ -89,12 +102,143 @@ proc paintLine*(img: Image, a, b: Vec2, ink: ColorRGBX, diameter: int) =
     path.lineTo(b)
     img.strokePath(path, ink, strokeWidth = d, lineCap = RoundCap)
 
+func contains*(r: Region, x, y: int): bool =
+  let b = r.bounds
+  if b.w == 0: return true
+  let dx = x - b.x
+  let dy = y - b.y
+  if dx < 0 or dy < 0 or dx >= b.w or dy >= b.h: return false
+  if r.mask == nil: return true
+  let mx = dx * r.mask.width div b.w
+  let my = dy * r.mask.height div b.h
+  r.mask.bits[my * r.mask.width + mx] != 0
+
+proc maskOutline*(m: PixelMask): Image =
+  ## Only the edge pixels are drawn over the image, including interior holes.
+  result = newImage(m.width, m.height)
+  for y in 0..<m.height:
+    for x in 0..<m.width:
+      let i = y * m.width + x
+      if m.bits[i] != 0 and (x == 0 or x == m.width-1 or y == 0 or y == m.height-1 or
+          m.bits[i-1] == 0 or m.bits[i+1] == 0 or m.bits[i-m.width] == 0 or m.bits[i+m.width] == 0):
+        result[x,y] = if (x+y) mod 6 < 3: White else: rgbx(21,47,42,255)
+
+proc connectedRegion*(img: Image, x, y, tolerance: int, limit = Region()): Region =
+  ## Four-connected pixels within tolerance (0..255 per RGBA channel) of the seed.
+  if not img.inside(x,y) or not limit.contains(x,y): return
+  let seed = img[x,y]
+  let threshold = clamp(tolerance, 0, 255)
+  var visited = newSeq[uint8](img.data.len)
+  var pending = @[int32(y*img.width+x)]
+  visited[pending[0]] = 1
+  var left = x
+  var right = x
+  var top = y
+  var bottom = y
+  var count = 0
+  while pending.len > 0:
+    let i = pending.pop().int
+    let px = i mod img.width
+    let py = i div img.width
+    left = min(left, px)
+    right = max(right, px)
+    top = min(top, py)
+    bottom = max(bottom, py)
+    inc count
+    for (nx,ny) in [(px-1,py),(px+1,py),(px,py-1),(px,py+1)]:
+      if not img.inside(nx,ny): continue
+      let n = ny*img.width + nx
+      if visited[n] != 0: continue
+      visited[n] = 2
+      let c = img.data[n]
+      if limit.contains(nx,ny) and abs(c.r.int-seed.r.int) <= threshold and
+          abs(c.g.int-seed.g.int) <= threshold and abs(c.b.int-seed.b.int) <= threshold and
+          abs(c.a.int-seed.a.int) <= threshold:
+        visited[n] = 1
+        pending.add(n.int32)
+  result.bounds = area(left,top,right-left+1,bottom-top+1)
+  if count == result.bounds.w * result.bounds.h: return
+  let m = PixelMask(width: result.bounds.w, height: result.bounds.h)
+  m.bits = newSeq[uint8](m.width*m.height)
+  for row in 0..<m.height:
+    for col in 0..<m.width:
+      m.bits[row*m.width+col] = uint8(visited[(top+row)*img.width+left+col] == 1)
+  result.mask = m
+
+proc fillRegion*(img: Image, region: Region, color: ColorRGBX) =
+  ## Replace pixels of a nonempty region.
+  let b = region.bounds
+  if b.w == 0: return
+  img.requireInside(b)
+  for y in b.y..<b.y+b.h:
+    for x in b.x..<b.x+b.w:
+      if region.contains(x,y): img[x,y] = color
+
+proc extractRegion*(img: Image, region: Region): Image =
+  if region.bounds.w == 0: return img.copy()
+  let b = region.bounds
+  img.requireInside(b)
+  result = img.subImage(b.x,b.y,b.w,b.h)
+  if region.mask != nil:
+    for y in 0..<b.h:
+      for x in 0..<b.w:
+        if not region.contains(b.x+x,b.y+y): result[x,y] = Clear
+
+proc placeImage*(img, piece: Image, target: Area) =
+  img.requireInside(target)
+  let scaled = if target.w == piece.width and target.h == piece.height: piece
+               else: piece.resize(target.w,target.h)
+  img.draw(scaled, translate(vec2(target.x.float32,target.y.float32)))
+
+proc newBrushStroke*(image: Image): BrushStroke =
+  ## Store the surface at mouse-down so overlapping segments respect opacity.
+  BrushStroke(original: image.copy(), coverage: newSeq[uint8](image.data.len))
+
+func falloff(distance, radius, hardness: float32): float32 =
+  let edge = clamp(radius + 0.5'f - distance, 0'f, 1'f)
+  let feather = radius * (1 - clamp(hardness, 0'f, 1'f))
+  if feather == 0: edge
+  else: min(edge, clamp((radius + 0.5'f - distance)/(feather + 0.5'f), 0'f, 1'f))
+
+proc brushSegment*(img: Image, stroke: BrushStroke, a,b: Vec2, tip: BrushTip,
+    ink: ColorRGBX, region = Region(), erase = false) =
+  ## Pass nil for a standalone segment, or reuse one stroke for a continuous drag.
+  if stroke != nil and (stroke.original.width != img.width or stroke.original.height != img.height):
+    raise newException(ValueError, "Stroke and canvas dimensions must match.")
+  let
+    radius = clamp(tip.diameter,1,MaxBrush).float32 / 2
+    ab = b-a
+    lengthSq = dot(ab,ab)
+    lo = max(vec2(0), floor(min(a,b) - vec2(radius+1))).ivec2
+    hi = min(vec2(img.width.float32,img.height.float32), ceil(max(a,b) + vec2(radius+1))).ivec2
+    opacity = clamp(tip.opacity, 0'f, 1'f)
+  for y in lo.y..<hi.y:
+    for x in lo.x..<hi.x:
+      if not region.contains(x,y): continue
+      let
+        pos = vec2(x.float32+0.5, y.float32+0.5)
+        t = if lengthSq == 0: 0'f else: clamp(dot(pos-a, ab)/lengthSq, 0'f, 1'f)
+        dist = (pos - (a + t*ab)).length
+        coverage = round(falloff(dist,radius,tip.hardness)*opacity*255).uint8
+        i = y.int*img.width+x.int
+      if coverage == 0: continue
+      var original = img.data[i]
+      if stroke != nil:
+        if coverage <= stroke.coverage[i]: continue
+        stroke.coverage[i] = coverage
+        original = stroke.original.data[i]
+      img.data[i] = if erase: original * (255'u8-coverage)
+                    else: blendNormal(original, ink * coverage)
+
 proc retouch*(img: Image, a, b: Vec2, diameter: int, mode: RetouchMode,
-    source: Image = nil, offset = vec2(0)): void =
+    source: Image = nil, offset = vec2(0), region = Region(), opacity = 1'f,
+    hardness = 1'f, stroke: BrushStroke = nil): void =
   ## For Clone, supply a pre-stroke copy and source-minus-destination offset.
   ## Smudge pulls nearby pixels in the direction of travel.
   if mode == Clone and source == nil:
     raise newException(ValueError, "Clone needs a source image.")
+  if stroke != nil and (stroke.original.width != img.width or stroke.original.height != img.height):
+    raise newException(ValueError, "Stroke and canvas dimensions must match.")
   let
     radius = clamp(diameter, 1, MaxBrush).float32 / 2
     distance = (b - a).length
@@ -118,7 +262,15 @@ proc retouch*(img: Image, a, b: Vec2, diameter: int, mode: RetouchMode,
       for col in left..right:
         let x = if dx < 0: right - (col - left) else: col
         let dist = (vec2(x.float32 + 0.5, y.float32 + 0.5) - center).length
+        if not region.contains(x,y): continue
         if dist >= radius + 0.5 or not sample.inside(x + dx, y + dy): continue
-        var strength = clamp(radius + 0.5 - dist, 0'f, 1'f)
+        var strength = falloff(dist,radius,hardness) * clamp(opacity,0'f,1'f)
         if mode == Smudge: strength *= 0.88 * max(0'f, 1 - dist / (radius + 0.5))
-        img[x, y] = mix(img[x, y], sample[x + dx, y + dy], strength)
+        var base = img[x,y]
+        if mode == Clone and stroke != nil:
+          let i = img.dataIndex(x,y)
+          let coverage = round(strength*255).uint8
+          if coverage <= stroke.coverage[i]: continue
+          stroke.coverage[i] = coverage
+          base = stroke.original.data[i]
+        img[x, y] = mix(base, sample[x + dx, y + dy], strength)

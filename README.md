@@ -13,15 +13,24 @@ On Windows, download the executable from [Releases](https://github.com/treeform/
 | Tool | How to use it |
 | --- | --- |
 | Brush · B | Drag to paint. Set the diameter with the slider or use the bracket keys for one-pixel adjustments. |
+| Eraser · E | Drag to remove paint to transparency. It shares the brush diameter, opacity, and hardness. |
+| Fill bucket · G | Click a connected region to fill it with the foreground color. |
+| Magic wand · W | Click to select a connected region of similar color. Its outline follows the pixels, including holes. |
 | Line · L | Drag from the first endpoint to the second. Release to commit. |
 | Eyedropper · I | Click a pixel to pick its color and return to the brush. Click the hex value for a custom color. |
 | Clone · C | Alt-click (Option-click on macOS) to mark the source. Drag elsewhere to copy pixels from that source. |
 | Smudge · S | Drag across an edge to pull and blend its colors. |
 | Select · V | Drag a rectangle. Drag inside to move its pixels, or pull the lower-right handle to resize. Release to apply. |
 
+Click the brush size readout beside the slider to open **Brush settings**. Opacity sets stroke strength and hardness sets edge softness. Drag the sliders, or use Tab and the arrow keys for precise values. The bucket and wand share the **Tol** slider (0–255). Both match four-connected pixels against the clicked color, including alpha. The bucket also respects the active selection.
+
+Rectangle and wand selections stay active when switching tools. Paint, draw lines, clone, smudge, or erase inside them. Press Esc to clear the selection.
+
+**Edit → Cut, Copy, Paste** uses the system image clipboard (Ctrl+X/C/V, or Command on macOS). Copy or cut uses the selected pixels, or the whole image when there is no selection. A paste floats above the canvas. Drag inside to move it or drag its lower-right handle to resize it. Enter places it as one undoable edit and Esc cancels it. Saving or choosing a painting tool also places it. Large pastes start scaled to fit the canvas.
+
 The top strip groups the painting tools, brush diameter, and color palette. Hover over a tool icon to see its name and shortcut in the status bar. File, Edit, Image, and View open command menus. Use the arrow keys to navigate an open menu, Enter to choose, or Escape to dismiss.
 
-Use **Crop selection** or Enter to keep only the selected rectangle. **Canvas size** changes the canvas bounds from the upper left. Expansion and moving a selection expose transparent pixels, shown as a checkerboard. Start a new canvas for a white background.
+Use **Crop Selection** to crop to the selection bounds. Enter also crops a rectangle with the Select tool active. **Canvas size** changes the canvas bounds from the upper left. Expansion and moving a selection expose transparent pixels, shown as a checkerboard. Start a new canvas for a white background.
 
 Use the hand icon in the bottom bar (or press **H**) and drag the canvas. Click the hand again to return to the previous tool. With any tool, you can also hold Space and drag, or drag with the middle mouse button.
 
@@ -59,6 +68,8 @@ framed.savePng("stroke.png")
 ```
 
 `loadCanvas` reads an image and `image[x, y]` samples a pixel. `paintLine` and `retouch` edit in place. For a clone stroke, pass a pre-stroke image copy and the offset from the destination to the source. `reframe` and `transformArea` return new images. An `Area` contains x, y, width and height in pixels. [Painting API](src/artty/painting.nim) · [Illustrated example](examples/headland.nim)
+
+For headless editing, use `connectedRegion` with `fillRegion` or `extractRegion`. Pass a `Region` to `brushSegment` or `retouch` to clip edits. `newBrushStroke` tracks coverage across drag segments, while `BrushTip` holds diameter in pixels and opacity and hardness from 0 to 1. Use `erase = true` with `brushSegment` to remove alpha.
 
 Run the tests with `nim r tests/test_painting.nim`. To capture the studio window without showing it, run `bin/artty examples/Headland.png --screenshot=studio.png`.
 

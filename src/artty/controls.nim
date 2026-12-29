@@ -20,7 +20,7 @@ const
   Footer* = 26'f
 
 proc barHeight*(width: float32): float32 =
-  if width < 582: Bar * 2 else: Bar
+  if width < 420: Bar * 3 elif width < 680: Bar * 2 else: Bar
 
 proc swatchRect*(origin: Vec2, index: int, scale: float32): Rect =
   ## Lay out the palette in device pixels so fractional DPI keeps a 1 px gutter.
@@ -47,12 +47,16 @@ proc assets*(): AtlasSources =
     "M6 15L15 6L18 9L9 18L5 19Z M13 5L19 11 M16 7L19 4Q21 2 22 5L19 8",
     "M5 14H19L21 18H3Z M5 21H19 M9 13Q11 10 9 7C6 1 18 1 15 7Q13 10 15 13",
     "M4 18Q9 13 12 6Q14 2 16 4Q17 5 15 9L13 13L17 8Q19 6 20 8L17 14Q14 20 9 21 M3 14L6 11 M2 10L5 7",
-    "M3 8V3H8 M11 3H15 M18 3H21V8 M21 11V15 M21 18V21H16 M13 21H9 M6 21H3V16 M3 13V11"]
+    "M3 8V3H8 M11 3H15 M18 3H21V8 M21 11V15 M21 18V21H16 M13 21H9 M6 21H3V16 M3 13V11",
+    "M3 14L14 3L22 11L12 21H9Z M8 9L16 17 M12 21H22",
+    "M3 13L12 4L21 13L12 21Z M5 12H20 M6 2L13 9 M20 17Q24 22 20 22Q17 22 20 17Z",
+    "M3 21L15 9L17 11L5 23Z M12 12L14 14 M17 2V6 M21 6H23 M7 6H10 M18 16L20 18"]
   proc glyph(d: string): string =
     "<svg viewBox='0 0 24 24'><path fill='none' stroke='white' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round' d='" & d & "'/></svg>"
   for tool in Tool:
     result.addSvg($tool, glyph(paths[tool.ord]), vec2(18))
   for (name, path) in [
+    ("chevron", "M7 10L12 15L17 10"),
     ("save", "M4 3H17L21 7V21H3V3Z M7 3V10H16V3 M7 21V14H17V21"),
     ("undo", "M8 4L3 9L8 14 M4 9H14C23 9 23 20 14 20H10"),
     ("redo", "M16 4L21 9L16 14 M20 9H10C1 9 1 20 10 20H14"),
