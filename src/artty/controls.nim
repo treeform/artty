@@ -85,15 +85,9 @@ proc swatchRect*(layout: PaletteLayout, slot: int): Rect =
   let x = layout.gridX + slot*(layout.side+1)
   rect(vec2(x.float32, layout.gridY.float32)/layout.scale, vec2(layout.side.float32/layout.scale))
 
-proc assets*(): AtlasSources =
-  result = newAtlasSources(1024, 2)
-  const fontBytes = staticRead("../../data/Rubik-Regular.ttf")
-  let font = parseTtf(fontBytes)
-  for (name, size) in [("Default",14), ("Small",12), ("Title",18)]:
-    result.addFont(font, name, size.float32, dynamic = true)
-  for (name, fill) in [("round.9patch","white"),("scrollbar.track.9patch","#252a32"),("scrollbar.9patch","#717f8b")]:
-    result.addSvg(name, "<svg viewBox='0 0 18 18'><rect width='18' height='18' rx='5' fill='" & fill & "'/></svg>")
-  result.addSvg("textbox.9patch", "<svg viewBox='0 0 18 18'><rect width='18' height='18' fill='#343c47'/></svg>")
+proc addStudioAssets*(sources: AtlasSources) =
+  ## Add the editor controls to the host atlas alongside Default, Small and Heading fonts.
+  sources.addSvg("artty.round.9patch", "<svg viewBox='0 0 18 18'><rect width='18' height='18' rx='5' fill='white'/></svg>")
   const paths: array[Tool, string] = [
     "M8 16L16 5Q18 2 20 4Q22 6 19 9L10 18Z M8 16Q4 15 4 19Q4 21 2 21Q8 24 10 18",
     "M5 19L19 5 M3 18L6 21L8 18L5 16Z M16 5L19 2L22 5L19 8Z",
@@ -109,7 +103,7 @@ proc assets*(): AtlasSources =
   proc glyph(d: string): string =
     "<svg viewBox='0 0 24 24'><path fill='none' stroke='white' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round' d='" & d & "'/></svg>"
   for tool in Tool:
-    result.addSvg($tool, glyph(paths[tool]), vec2(18))
+    sources.addSvg("artty." & $tool, glyph(paths[tool]), vec2(18))
   for (name, path) in [
     ("selected-color", "M4 12L9 17L20 6"),
     ("edit-color", "M4 16L15 5L19 9L8 20L3 21Z M13 7L17 11"),
@@ -118,7 +112,18 @@ proc assets*(): AtlasSources =
     ("crop", "M6 2V17H22 M2 6H17V22"),
     ("fit", "M3 9V3H9 M15 3H21V9 M21 15V21H15 M9 21H3V15 M8 8H16V16H8Z")
   ]:
-    result.addSvg(name, glyph(path), vec2(16))
+    sources.addSvg("artty." & name, glyph(path), vec2(16))
+
+proc assets*(): AtlasSources =
+  result = newAtlasSources(1024, 2)
+  const fontBytes = staticRead("../../data/Rubik-Regular.ttf")
+  let font = parseTtf(fontBytes)
+  for (name, size) in [("Default",14), ("Small",12), ("Heading",18)]:
+    result.addFont(font, name, size.float32, dynamic = true)
+  for (name, fill) in [("scrollbar.track.9patch","#252a32"),("scrollbar.9patch","#717f8b")]:
+    result.addSvg(name, "<svg viewBox='0 0 18 18'><rect width='18' height='18' rx='5' fill='" & fill & "'/></svg>")
+  result.addSvg("textbox.9patch", "<svg viewBox='0 0 18 18'><rect width='18' height='18' fill='#343c47'/></svg>")
+  result.addStudioAssets()
 
 proc fill(sk: Silky, r: Rect, c: ColorRGBX) = sk.drawRect(r.xy, r.wh, c)
 
@@ -162,7 +167,7 @@ proc brushRing*(sk: Silky, center: Vec2, radius: float32) =
       sk.drawTriangle([c,d,a], uvs, colors)
       prev = next
 proc box*(sk: Silky, r: Rect, c: ColorRGBX) =
-  sk.draw9Patch("round.9patch", 6, r.xy, r.wh, c)
+  sk.draw9Patch("artty.round.9patch", 6, r.xy, r.wh, c)
 proc outline*(sk: Silky, r: Rect, c: ColorRGBX, d = 1'f) =
   sk.fill(rect(r.x, r.y, r.w, d), c)
   sk.fill(rect(r.x, r.y + r.h - d, r.w, d), c)
@@ -198,6 +203,6 @@ proc toolTile*(sk: Silky, r: Rect, tool, selected: Tool, active: bool,
   if hover: sk.cursor = Cursor(kind: PointerCursor)
   if chosen or hover:
     sk.fill(r, if chosen: Mint else: Wash)
-  sk.drawImage($tool, floor(r.xy + (r.wh - vec2(18))/2), color)
+  sk.drawImage("artty." & $tool, floor(r.xy + (r.wh - vec2(18))/2), color)
   if chosen: sk.fill(rect(r.x+4,r.y+r.h-2,r.w-8,2), Forest)
   hover and sk.buttonPressed[MouseLeft]

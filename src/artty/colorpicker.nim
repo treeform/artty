@@ -15,7 +15,7 @@ type
   PickerAction* = enum Picking, ApplyColor, CancelColor
 
 const
-  FieldIds = ["color-h","color-s","color-v","color-r","color-g","color-b","color-hex"]
+  FieldIds = ["artty.h","artty.s","artty.v","artty.r","artty.g","artty.b","artty.hex"]
   Captions = ["H°","S%","V%","R","G","B","Hex"]
   Limits = [360,100,100,255,255,255,0]
 
@@ -169,7 +169,7 @@ proc previewChip(sk: Silky, r: Rect, c: ColorRGBX, label: string) =
 proc drawColorPicker*(p: var ColorPicker, sk: Silky, w: Window, current: ColorRGBX): PickerAction =
   let
     size = min(vec2(480,302), sk.size-vec2(8))
-    panel = rect(floor((sk.size-size)/2),size)
+    panel = rect(sk.pos + floor((sk.size-size)/2),size)
     pad = min(18'f, floor(size.x*0.04'f))
     left = panel.x+pad
     right = panel.x+panel.w-pad
@@ -183,10 +183,10 @@ proc drawColorPicker*(p: var ColorPicker, sk: Silky, w: Window, current: ColorRG
     step = min(68'f, bodyHeight/2.75'f)
     inputH = clamp(step-34,16'f,28'f)
     fieldTop = floor(contentTop+(bodyHeight-(2*step+15+inputH))/2)
-  sk.drawRect(vec2(0),sk.size,rgbx(12,15,20,100))
+  sk.drawRect(sk.pos,sk.size,rgbx(12,15,20,100))
   sk.box(rect(panel.xy-vec2(1),panel.wh+vec2(2)),Edge)
   sk.box(panel,Paper)
-  sk.label(rect(left,panel.y+4,right-left,34),"Foreground color",Ink,"Title")
+  sk.label(rect(left,panel.y+4,right-left,34),"Foreground color",Ink,"Heading")
   sk.drawRect(vec2(panel.x,panel.y+39),vec2(panel.w,1),Edge)
   for group, title in ["HSV","RGB"]:
     let top = fieldTop + group.float32*step

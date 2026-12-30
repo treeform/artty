@@ -80,9 +80,10 @@ proc replace*(e: Editor, image: Image, path = "") =
   e.refresh = true
   e.notice = ""
 
-proc newEditor*(): Editor =
+proc newEditor*(image: Image = nil): Editor =
   result = Editor(ink: rgbx(42, 58, 55, 255), diameter: 16, opacity: 100, hardness: 100, tolerance: 24)
-  result.replace(newCanvas(960, 640))
+  result.replace(if image == nil: newCanvas(960, 640) else: image)
+  if image != nil: result.imageColors = image.dominantColors()
 
 proc name*(e: Editor): string =
   if e.path.len == 0: "Untitled" else: e.path.extractFilename

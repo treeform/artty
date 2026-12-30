@@ -67,6 +67,12 @@ bin/artty examples/Headland.png
 
 The desktop app uses OpenGL. Linux file dialogs use Zenity. The executable embeds its font and icons.
 
+## Embed the editor
+
+Import `artty/[controls, editor, studio]` in a Silky app. Call `sources.addStudioAssets()` when building the host atlas, alongside fonts named `Default`, `Small` and `Heading`.
+
+Create one `newStudio(image)` per document. During the host's UI frame call `studio.drawStudio(sk, window, bounds, interactive, keyboard)` with the panel's logical bounds. Give keyboard ownership to the focused pane. The host can read `studio.editor.composite()` to export all visible pixels, including a floating selection. Call `studio.close()` when the document closes.
+
 ## Paint from Nim
 
 Add Artty to a Nimby workspace with `nimby install https://github.com/treeform/artty.git`. Importing the package exposes painting operations without creating a window.
