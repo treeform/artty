@@ -48,7 +48,7 @@ Use **Crop Selection** to crop to the selection bounds. Enter also crops a recta
 
 With any tool, hold Space and drag or use the middle mouse button to pan temporarily.
 
-Scroll over a detail to zoom around the pointer. The **−** and **+** buttons zoom around the center of the view, as do the minus and plus keys. Choose **View → Fit Canvas** or press **0** to recenter the whole image.
+On a Mac trackpad, slide two fingers across the canvas to pan, or pinch to zoom around the pointer. With a mouse, use the wheel to zoom around the pointer. The **−** and **+** buttons zoom around the center of the view, as do the minus and plus keys. Choose **View → Fit Canvas** or press **0** to recenter the whole image.
 
 Escape cancels a gesture or clears a selection. Ctrl+Z undoes an edit and Ctrl+Shift+Z redoes it. Use Command on macOS.
 

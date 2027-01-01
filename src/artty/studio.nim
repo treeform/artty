@@ -4,6 +4,9 @@ from silky/frames import frameMilliseconds
 import painting, editor, controls, selectionoutline, colorpicker
 from palette import colorFamily, compareSwatches
 
+const MacTrackpad = defined(macosx) and not defined(ios) and
+  not defined(emscripten) and not defined(silkyTesting)
+when MacTrackpad: import macgestures
 
 type
   Command = enum None, NewFile, OpenFile, Save, SaveAs, Quit, UndoEdit, RedoEdit,
@@ -22,6 +25,10 @@ type
     zoom: float32
     pan, lastPanPoint: Vec2
     panButton: Button
+    when MacTrackpad or defined(silkyTesting):
+      trackpadCanvas: Rect
+    when MacTrackpad:
+      monitor: GestureMonitor
     texture: uint32
     overlayTexture: uint32
     overlaySource: Image
@@ -54,6 +61,30 @@ proc zoomAt(s: Studio, factor: float32, fromCenter: Vec2) =
   let previous = s.zoom
   s.zoom = clamp(previous * factor, MinZoom, MaxZoom)
   s.pan = fromCenter + (s.pan - fromCenter) * (s.zoom / previous)
+
+when MacTrackpad or defined(silkyTesting):
+  proc trackpadGesture*(s: Studio, position, delta: Vec2, magnification: float32): bool =
+    ## AppKit delivers points, while the host can zoom its UI independently
+    ## of the window's backing scale. Use the last interactive canvas bounds.
+    let canvas = s.trackpadCanvas
+    if s.sk == nil or canvas.w <= 0 or not s.window.focused or
+        s.e.gesture != Idle or s.panel != Closed or s.menu != NoMenu or s.sizing:
+      return false
+    let
+      units = s.window.contentScale / s.sk.uiScale
+      anchor = position * units
+    if not anchor.overlaps(canvas): return false
+    if magnification != 0:
+      s.zoomAt(1 + magnification, anchor - (canvas.xy + canvas.wh/2))
+    s.pan += delta * units
+    if magnification != 0 or delta != vec2(0):
+      s.sk.requestFrame()
+    true
+
+when MacTrackpad:
+  proc onTrackpad(context: pointer, x, y, dx, dy, magnification: cfloat): cint {.cdecl.} =
+    let s = cast[Studio](context)
+    cint(s.trackpadGesture(vec2(x, y), vec2(dx, dy), magnification))
 
 proc showSize(s: Studio, kind: Panel) =
   s.fields = [$s.e.image.width, $s.e.image.height]
@@ -519,6 +550,10 @@ proc board(s: Studio, active: bool, paletteTop: float32) =
     fit = max(0.001'f,min((board.w-20)/pixels.x,(board.h-20)/pixels.y))
     foot = sk.pos.y + sk.size.y - Footer
     handDrag = e.tool == HandTool or w.buttonDown[KeySpace]
+  when MacTrackpad or defined(silkyTesting):
+    s.trackpadCanvas = if active: board else: Rect()
+  when MacTrackpad:
+    s.monitor.observe(cast[pointer](w.nativeWindow()), cast[pointer](s), onTrackpad)
   sk.drawRect(vec2(sk.pos.x,foot),vec2(sk.size.x,Footer),Paper)
   sk.drawRect(vec2(sk.pos.x,foot),vec2(sk.size.x,1),Edge)
   if active and inside and e.gesture == Idle and w.scrollDelta.y != 0:
@@ -836,6 +871,8 @@ proc drawStudio*(s: Studio, sk: Silky, window: Window, bounds: Rect,
 
 proc close*(s: Studio) {.raises: [].} =
   if s == nil or s.sk == nil: return
+  when MacTrackpad:
+    s.monitor.close()
   s.clearPanelFields()
   for texture in [s.texture, s.overlayTexture, s.outlineTexture]:
     if texture != 0:

@@ -20,5 +20,7 @@ jobs:
           nimby sync artty/nimby.lock
       - name: Test painting and gestures
         run: nim r tests/test_painting.nim
+      - name: Test canvas navigation
+        run: nim r -d:silkyTesting tests/test_trackpad.nim
       - name: Build desktop editor
         run: nim c -d:release --outdir:bin src/artty.nim

@@ -55,7 +55,9 @@ const
     "Drag a rectangle · Shift to add", "Drag to erase to transparency",
     "Click to fill connected colors", "Drag to widen the color match · Shift to add",
     "Drag inside to move · Pull the corner to resize or the circle to rotate",
-    "Drag to pan · Scroll to zoom"]
+    when defined(macosx) and not defined(ios):
+      "Drag or use two fingers to pan · Pinch or use the wheel to zoom"
+    else: "Drag to pan · Scroll to zoom"]
 
 proc selection*(e: Editor): Area = e.region.bounds
 
