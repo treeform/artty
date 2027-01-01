@@ -1,224 +1,237 @@
-## Foreground color dialog. The draft is committed by the caller on Apply.
-import std/[math, strutils]
+## Native foreground color dialog. All controls edit the same draft.
+import std/math
 import pixie, silky
-import controls
+import controls, pickervalue
+from editor import Eyedropper
+export pickervalue
 
 type
-  Channel = enum Hue, Saturation, Value, Red, Green, Blue, Hex
-  DragPart = enum NoDrag, HueRing, ShadeSquare
+  DragPart = enum NoDrag, ShadeSquare, HueTrack, AlphaTrack
   ColorPicker* = object
-    hsv: ColorHSV
-    color*: ColorRGBX
-    fields: array[Channel,string]
-    invalid: set[Channel]
+    value*: PickerValue
+    format*: ColorFormat
+    fields: array[4,string]
+    invalid: set[0..3]
     drag: DragPart
-  PickerAction* = enum Picking, ApplyColor, CancelColor
+    menuOpen, formatFocus: bool
+    menuIndex: int
+  PickerAction* = enum Picking, ApplyColor, CancelColor, SampleColor
 
-const
-  FieldIds = ["artty.h","artty.s","artty.v","artty.r","artty.g","artty.b","artty.hex"]
-  Captions = ["H°","S%","V%","R","G","B","Hex"]
-  Limits = [360,100,100,255,255,255,0]
-
-proc readRgb(p: var ColorPicker, c: ColorRGBX) =
-  let previous = p.hsv
-  p.color = c
-  p.hsv = c.color.hsv
-  # Hue is undefined on gray, and both hue and saturation are undefined at black.
-  if p.hsv.s == 0: p.hsv.h = previous.h
-  if p.hsv.v == 0: p.hsv.s = previous.s
+const FieldIds = ["artty.channel1","artty.channel2","artty.channel3","artty.alpha"]
+const WhiteInk = rgbx(255,255,255,255)
+const Clear = rgbx(0,0,0,0)
 
 proc syncFields(p: var ColorPicker, exceptIndex = -1) =
-  let values = [$round(p.hsv.h).int, $round(p.hsv.s).int, $round(p.hsv.v).int,
-    $p.color.r, $p.color.g, $p.color.b, p.color.color.toHtmlHex]
-  for ch in Channel:
-    if ch.ord == exceptIndex or ch in p.invalid: continue
-    let value = values[ch.ord]
-    p.fields[ch] = value
-    let id = FieldIds[ch.ord]
-    if id in textBoxStates and not textBoxStates[id].sameText(value):
-      textBoxStates[id].setText(value, preserveSelection=true)
+  let values = p.value.fieldValues(p.format)
+  for i,id in FieldIds:
+    if i == exceptIndex or i in p.invalid: continue
+    p.fields[i] = values[i]
+    if id in textBoxStates and not textBoxStates[id].sameText(values[i]):
+      textBoxStates[id].setText(values[i],preserveSelection=true)
 
-proc newColorPicker*(current: ColorRGBX): ColorPicker =
-  let c = current.rgba
-  result.readRgb(rgbx(c.r,c.g,c.b,255))
+proc newColorPicker*(v: PickerValue, format: ColorFormat): ColorPicker =
+  result.value = v
+  result.format = format
   result.syncFields()
 
 proc clearPickerFields*() =
   for id in FieldIds: textBoxStates.del(id)
 
-proc editField(p: var ColorPicker, ch: Channel) =
-  var text = p.fields[ch].strip
-  if ch == Hex:
-    text.removePrefix("#")
-    if text.len != 6 or text.find(AllChars-HexDigits) >= 0:
-      p.invalid.incl(ch)
-      return
-    p.readRgb(parseHtmlHex("#" & text).rgbx)
-  else:
-    if text.len notin 1..3 or text.find(AllChars-Digits) >= 0:
-      p.invalid.incl(ch)
-      return
-    let n = parseInt(text)
-    if n > Limits[ch.ord]:
-      p.invalid.incl(ch)
-      return
-    if ch in {Hue,Saturation,Value}:
-      case ch
-      of Hue: p.hsv.h = (n mod 360).float32
-      of Saturation: p.hsv.s = n.float32
-      else: p.hsv.v = n.float32
-      p.color = p.hsv.color.rgbx
-    else:
-      var c = p.color
-      case ch
-      of Red: c.r = n.uint8
-      of Green: c.g = n.uint8
-      else: c.b = n.uint8
-      p.readRgb(c)
-  p.invalid.excl(ch)
-  p.syncFields(ch.ord)
+proc sample*(p: var ColorPicker, c: ColorRGBX) =
+  p.value = readColor(c)
+  p.invalid = {}
+  p.syncFields()
 
-proc quad(sk: Silky, a,b,c,d: Vec2, ca,cb,cc,cd: ColorRGBX) =
-  let tile = sk.atlas.entries[WhiteTileKey]
-  let uv = vec2(tile.x.float32+1, tile.y.float32+1)
-  sk.drawTriangle([a,b,c],[uv,uv,uv],[ca,cb,cc])
-  sk.drawTriangle([c,d,a],[uv,uv,uv],[cc,cd,ca])
-
-proc hueDirection(h: float32): Vec2 =
-  let angle = degToRad(h)
-  vec2(sin(angle), -cos(angle))
-
-proc wheel(p: var ColorPicker, sk: Silky, w: Window, center: Vec2, radius: float32) =
+proc gradient(sk: Silky, r: Rect, tl,tr,br,bl: ColorRGBX) =
   let
-    inner = radius * 0.81'f
-    half = floor(inner * 0.66'f)
-    square = rect(center-vec2(half), vec2(half*2))
-    delta = sk.mousePos - center
-    distance = delta.length
-    onRing = distance >= inner and distance <= radius
-    onSquare = sk.mousePos.overlaps(square)
-  if onRing or onSquare or p.drag != NoDrag: sk.cursor = Cursor(kind: CrosshairCursor)
-  if sk.buttonPressed[MouseLeft]:
-    p.drag = if onRing: HueRing elif onSquare: ShadeSquare else: NoDrag
-  if p.drag != NoDrag or (onRing and w.scrollDelta.y != 0):
-    let before = p.hsv
+    tile = sk.atlas.entries[WhiteTileKey]
+    uv = vec2(tile.x.float32+1,tile.y.float32+1)
+    a = r.xy
+    b = a + vec2(r.w,0)
+    c = a + r.wh
+    d = a + vec2(0,r.h)
+  sk.drawTriangle([a,b,c],[uv,uv,uv],[tl,tr,br])
+  sk.drawTriangle([c,d,a],[uv,uv,uv],[br,bl,tl])
+
+proc checker*(sk: Silky, r: Rect) =
+  const cell = 5
+  sk.drawRect(r.xy,r.wh,rgbx(146,155,165,255))
+  for y in countup(0,ceil(r.h).int-1,cell):
+    for x in countup((y div cell mod 2)*cell,ceil(r.w).int-1,2*cell):
+      sk.drawRect(r.xy+vec2(x.float32,y.float32),
+        min(vec2(cell.float32),r.wh-vec2(x.float32,y.float32)),rgbx(205,212,219,255))
+
+proc field(p: var ColorPicker, sk: Silky, w: Window, i: int, r: Rect, active: bool) =
+  let id = FieldIds[i]
+  let previous = p.fields[i]
+  if active:
+    sk.at = r.xy
+    let padding = sk.theme.padding
+    sk.theme.padding = 3
+    sk.textBox(w,id,p.fields[i],r.w,r.h,false,singleLine=true,centerVertically=true)
+    sk.theme.padding = padding
+    if p.fields[i] != previous:
+      if p.value.edit(p.format,i,p.fields[i]):
+        p.invalid.excl(i)
+        p.syncFields(i)
+      else:
+        p.invalid.incl(i)
+      sk.requestFrame()
+  else:
+    sk.drawRect(r.xy,r.wh,Wash)
+    sk.label(rect(r.x+3,r.y,r.w-6,r.h),p.fields[i])
+  sk.outline(r,if i in p.invalid: Orange
+    elif active and id in textBoxStates and textBoxStates[id].focused: Forest else: Edge)
+
+proc visualControls(p: var ColorPicker, sk: Silky, w: Window, shade,hue,alpha: Rect, active: bool) =
+  let pos = sk.mousePos
+  let
+    overHue = pos.overlaps(rect(hue.x-3,hue.y-5,hue.w+6,hue.h+10))
+    overAlpha = pos.overlaps(rect(alpha.x-3,alpha.y-4,alpha.w+6,alpha.h+8))
+  if active:
+    if pos.overlaps(shade) or overHue or overAlpha: sk.cursor = Cursor(kind: CrosshairCursor)
+    if sk.buttonPressed[MouseLeft]:
+      p.drag = if pos.overlaps(shade): ShadeSquare elif overHue: HueTrack elif overAlpha: AlphaTrack else: NoDrag
+    var c = p.value.hsv
     case p.drag
-    of HueRing:
-      if distance > 0.1: p.hsv.h = (radToDeg(arctan2(delta.x, -delta.y)) + 360) mod 360
     of ShadeSquare:
-      p.hsv.s = 100 * clamp((sk.mousePos.x-square.x)/square.w,0'f,1'f)
-      p.hsv.v = 100 * clamp(1-(sk.mousePos.y-square.y)/square.h,0'f,1'f)
+      c.s = 100 * clamp((pos.x-shade.x)/shade.w,0'f,1'f)
+      c.v = 100 * clamp(1-(pos.y-shade.y)/shade.h,0'f,1'f)
+    of HueTrack: c.h = 360 * clamp((pos.x-hue.x)/hue.w,0'f,1'f)
+    of AlphaTrack: p.value.alpha = round(255 * clamp((pos.x-alpha.x)/alpha.w,0'f,1'f)).uint8
     of NoDrag:
-      p.hsv.h = floorMod(p.hsv.h + w.scrollDelta.y, 360'f)
-    if before != p.hsv or p.invalid != {}:
-      p.color = p.hsv.color.rgbx
+      if overHue and w.scrollDelta.y != 0: c.h = floorMod(c.h+w.scrollDelta.y,360'f)
+    if p.drag != NoDrag or c != p.value.hsv:
+      if c != p.value.hsv: p.value.setHsv(c)
       p.invalid = {}
       p.syncFields()
       sk.requestFrame()
   if not w.buttonDown[MouseLeft]: p.drag = NoDrag
 
-  const segments = 96
-  let feather = 0.5'f/sk.uiScale
-  let clear = rgbx(0,0,0,0)
-  var prevDir = hueDirection(0)
-  var prevColor = hsv(0,100,100).color.rgbx
-  for i in 1..segments:
-    let h = i.float32 * 360 / segments
-    let dir = hueDirection(h)
-    let c = hsv(h,100,100).color.rgbx
-    template band(outer, inside: float32, a,b,c,d: ColorRGBX) =
-      sk.quad(center+prevDir*outer,center+dir*outer,center+dir*inside,center+prevDir*inside,a,b,c,d)
-    band(radius+feather,radius-feather,clear,clear,c,prevColor)
-    band(radius-feather,inner+feather,prevColor,c,c,prevColor)
-    band(inner+feather,inner-feather,prevColor,c,clear,clear)
-    prevDir = dir
-    prevColor = c
   let
-    a = square.xy
-    b = a+vec2(square.w,0)
-    c = a+square.wh
-    d = a+vec2(0,square.h)
-    hue = hsv(p.hsv.h,100,100).color.rgbx
-    white = rgbx(255,255,255,255)
+    hsv = p.value.hsv
+    pure = chroma.hsv(hsv.h,100,100).color.rgbx
     black = rgbx(0,0,0,255)
-  sk.quad(a,b,c,d,white,hue,hue,white)
-  sk.quad(a,b,c,d,clear,clear,black,black)
-  sk.brushRing(center + hueDirection(p.hsv.h)*((radius+inner)/2), 5)
-  sk.brushRing(a+vec2(square.w*p.hsv.s/100,square.h*(1-p.hsv.v/100)), 4)
+    opaque = p.value.rgb.color.rgbx
+  sk.gradient(shade,WhiteInk,pure,pure,WhiteInk)
+  sk.gradient(shade,Clear,Clear,black,black)
+  sk.outline(shade,Edge)
+  sk.brushRing(shade.xy+vec2(shade.w*hsv.s/100,shade.h*(1-hsv.v/100)),6)
+  for step in 0..<6:
+    let start = chroma.hsv(float32(step*60),100,100).color.rgbx
+    let stop = chroma.hsv(float32((step+1)*60),100,100).color.rgbx
+    sk.gradient(rect(hue.x+hue.w*step.float32/6,hue.y,hue.w/6,hue.h), start,stop,stop,start)
+  sk.checker(alpha)
+  sk.gradient(alpha,Clear,opaque,opaque,Clear)
+  for (track,position) in [(hue,hsv.h/360),(alpha,p.value.alpha.float32/255)]:
+    let x = round(track.x+track.w*position)
+    sk.drawRect(vec2(x-3,track.y-2),vec2(6,track.h+4),Paper)
+    sk.outline(rect(x-2,track.y-1,4,track.h+2),WhiteInk)
 
-proc channelField(p: var ColorPicker, sk: Silky, w: Window, ch: Channel, r: Rect) =
-  let id = FieldIds[ch.ord]
-  sk.label(rect(r.x,r.y-15,r.w,15),Captions[ch.ord],Muted,"Small")
-  let previous = p.fields[ch]
-  sk.at = r.xy
-  let oldPadding = sk.theme.padding
-  sk.theme.padding = clamp(floor((r.h-sk.atlas.fonts[sk.textStyle].lineHeight)/2).int,0,4)
-  sk.textBox(w,id,p.fields[ch],r.w,r.h,false,singleLine=true,centerVertically=true)
-  sk.theme.padding = oldPadding
-  if p.fields[ch] != previous:
-    p.editField(ch)
+proc formatMenu(p: var ColorPicker, sk: Silky, w: Window, anchor: Rect) =
+  let height = 25'f
+  let menu = rect(anchor.x,anchor.y-height*5-6,94,height*5+4)
+  sk.box(rect(menu.xy-vec2(1),menu.wh+vec2(2)),Edge)
+  sk.box(menu,Paper)
+  var choice = -1
+  for format in ColorFormat:
+    let row = rect(menu.x+2,menu.y+2+format.ord.float32*height,menu.w-4,height)
+    let hover = sk.mousePos.overlaps(row)
+    if hover or format.ord == p.menuIndex: sk.box(row,if hover: Wash else: Mint)
+    if format == p.format: sk.drawImage("artty.selected-color",row.xy+vec2(4,4),Forest)
+    sk.label(rect(row.x+25,row.y,row.w-25,row.h),$format)
+    if hover:
+      sk.cursor = Cursor(kind: PointerCursor)
+      if sk.buttonPressed[MouseLeft]: choice = format.ord
+  if w.buttonPressed[KeyDown]: p.menuIndex = (p.menuIndex+1) mod 5
+  if w.buttonPressed[KeyUp]: p.menuIndex = (p.menuIndex+4) mod 5
+  if w.buttonPressed[KeyEnter]: choice = p.menuIndex
+  if choice >= 0:
+    p.format = ColorFormat(choice)
+    p.invalid = {}
+    p.syncFields()
+  if choice >= 0 or w.buttonPressed[KeyEscape] or sk.buttonPressed[MouseLeft]:
+    p.menuOpen = false
     sk.requestFrame()
-  sk.outline(r, if ch in p.invalid: Orange elif textBoxStates[id].focused: Forest else: Edge)
-
-proc previewChip(sk: Silky, r: Rect, c: ColorRGBX, label: string) =
-  sk.drawRect(r.xy,r.wh,c)
-  sk.outline(r,Edge)
-  let ink = if 299*c.r.int+587*c.g.int+114*c.b.int >= 125000: rgbx(8,11,14,255) else: rgbx(255,255,255,255)
-  sk.label(r,label,ink,"Small",CenterAlign)
 
 proc drawColorPicker*(p: var ColorPicker, sk: Silky, w: Window, current: ColorRGBX): PickerAction =
   let
-    size = min(vec2(480,302), sk.size-vec2(8))
-    panel = rect(sk.pos + floor((sk.size-size)/2),size)
-    pad = min(18'f, floor(size.x*0.04'f))
-    left = panel.x+pad
-    right = panel.x+panel.w-pad
-    contentTop = panel.y+43
-    footer = panel.y+panel.h-50
-    bodyHeight = max(1'f, footer-contentTop-8)
-    diameter = min(198'f,min(floor((right-left-14)*0.47'f),bodyHeight))
-    center = floor(vec2(left+diameter/2,contentTop+bodyHeight/2))
-    fieldX = left+diameter+14
-    fieldWidth = (right-fieldX-8)/3
-    step = min(68'f, bodyHeight/2.75'f)
-    inputH = clamp(step-34,16'f,28'f)
-    fieldTop = floor(contentTop+(bodyHeight-(2*step+15+inputH))/2)
+    width = min(308'f,sk.size.x-8)
+    side = max(1'f,min(width-28,sk.size.y-201))
+    size = vec2(width,side+193)
+    panel = rect(sk.pos+floor((sk.size-size)/2),size)
+    left = panel.x+14
+    right = panel.x+width-14
+    shade = rect(floor(panel.x+(width-side)/2),panel.y+38,side,side)
+    below = shade.y+side
+    hue = rect(left+52,below+11,right-left-57,11)
+    alpha = rect(hue.x,below+37,hue.w-51,11)
+    alphaInput = rect(right-44,below+30,34,25)
+    selector = rect(left,below+78,65,28)
+    fieldX = left+73
+    count = p.format.channelCount
+    channelW = (right-fieldX-(count-1).float32*4)/count.float32
+    footer = below+115
+    active = not p.menuOpen
   sk.drawRect(sk.pos,sk.size,rgbx(12,15,20,100))
   sk.box(rect(panel.xy-vec2(1),panel.wh+vec2(2)),Edge)
   sk.box(panel,Paper)
-  sk.label(rect(left,panel.y+4,right-left,34),"Foreground color",Ink,"Heading")
-  sk.drawRect(vec2(panel.x,panel.y+39),vec2(panel.w,1),Edge)
-  for group, title in ["HSV","RGB"]:
-    let top = fieldTop + group.float32*step
-    sk.label(rect(fieldX,top,right-fieldX,17),title,Ink)
-    for col in 0..2:
-      let ch = Channel(group*3+col)
-      p.channelField(sk,w,ch,rect(fieldX+col.float32*(fieldWidth+4),top+32,fieldWidth,inputH))
-  p.channelField(sk,w,Hex,rect(fieldX,fieldTop+2*step+15,right-fieldX,inputH))
-  if w.buttonPressed[KeyTab]:
-    let backwards = w.buttonDown[KeyLeftShift] or w.buttonDown[KeyRightShift]
-    var index = if backwards: 0 else: -1
-    for i,id in FieldIds:
-      if textBoxStates[id].focused: index = i
-    let id = FieldIds[(index + (if backwards: FieldIds.len-1 else: 1)) mod FieldIds.len]
-    textBoxStates[id].focus(sk,w,id)
-    textBoxStates[id].selectAll()
-  p.wheel(sk,w,center,max(1'f,diameter/2))
-
-  sk.drawRect(vec2(panel.x,footer),vec2(panel.w,1),Edge)
+  sk.label(rect(left,panel.y+3,width-90,30),"Foreground color",Ink,"Heading")
+  let pair = rect(right-48,panel.y+9,48,18)
+  sk.checker(pair)
+  sk.drawRect(pair.xy,vec2(24,18),current)
+  sk.drawRect(pair.xy+vec2(24,0),vec2(24,18),p.value.color)
+  sk.outline(pair,Edge)
+  sk.drawRect(pair.xy+vec2(23,0),vec2(1,18),Paper)
+  sk.label(rect(left,below+4,46,24),"Hue",Muted,"Small")
+  sk.label(rect(left,below+30,50,25),"Opacity",Muted,"Small")
+  p.visualControls(sk,w,shade,hue,alpha,active)
+  p.field(sk,w,3,alphaInput,active)
+  sk.label(rect(right-10,alphaInput.y,13,25),"%",Muted,"Small")
+  sk.label(rect(left,below+59,65,18),"Format",Muted,"Small")
+  let select = sk.button(selector,"",active=active)
+  sk.label(rect(left+7,selector.y,42,selector.h),$p.format)
+  sk.drawImage("artty.chevron",vec2(left+45,selector.y+6),Muted)
+  for i in 0..<count:
+    let r = rect(fieldX+i.float32*(channelW+4),selector.y,channelW,selector.h)
+    sk.label(rect(r.x,below+59,r.w,18),p.format.channelLabel(i),Muted,"Small")
+    p.field(sk,w,i,r,active)
+  sk.drawRect(vec2(panel.x,footer),vec2(width,1),Edge)
   let
-    buttonW = min(74'f, floor((right-left)*0.21'f))
-    apply = rect(right-buttonW,footer+9,buttonW,31)
-    cancel = rect(apply.x-buttonW-6,apply.y,buttonW,31)
-    chipW = min(62'f, floor((cancel.x-left-10)/2))
-    original = current.rgba
-  sk.previewChip(rect(left,apply.y,chipW,31),rgbx(original.r,original.g,original.b,255),"Current")
-  sk.previewChip(rect(left+chipW,apply.y,chipW,31),p.color,"New")
-  for ch in p.invalid:
-    let message = if ch == Hex: "Enter six hex digits" else: Captions[ch.ord] & " must be 0–" & $Limits[ch.ord]
-    sk.label(rect(left+126,panel.y+4,right-left-126,34),message,Orange,"Small",RightAlign)
-    break
-  if sk.button(cancel,"Cancel") or w.buttonPressed[KeyEscape]: return CancelColor
-  let valid = p.invalid == {}
-  if sk.button(apply,"Apply",Primary,enabled=valid) or (valid and w.buttonPressed[KeyEnter]): return ApplyColor
+    dropper = rect(left,footer+6,30,28)
+    cancel = rect(right-143,footer+6,68,28)
+    apply = rect(right-69,footer+6,69,28)
+  let sample = sk.button(dropper,"",active=active)
+  sk.drawImage("artty." & $Eyedropper,dropper.xy+vec2(6,5),Ink)
+  let cancelClick = sk.button(cancel,"Cancel",active=active)
+  let applyClick = sk.button(apply,"Apply",Primary,enabled=p.invalid=={},active=active)
+  if p.invalid != {}:
+    sk.label(rect(dropper.x+35,dropper.y,cancel.x-dropper.x-38,28),"Invalid value",Orange,"Small")
+  if not active:
+    p.formatMenu(sk,w,selector)
+    return Picking
+  if sk.buttonPressed[MouseLeft]: p.formatFocus = select
+  if w.buttonPressed[KeyTab]:
+    let sequence = if count == 1: @[-1,0,3] else: @[-1,0,1,2,3]
+    var at = if p.formatFocus: 0 else: -1
+    for j,i in sequence:
+      if i >= 0 and FieldIds[i] in textBoxStates and textBoxStates[FieldIds[i]].focused: at = j
+    let backward = w.buttonDown[KeyLeftShift] or w.buttonDown[KeyRightShift]
+    let next = sequence[floorMod(at+(if backward: -1 else: 1),sequence.len)]
+    p.formatFocus = next < 0
+    if next >= 0:
+      let id = FieldIds[next]
+      textBoxStates[id].focus(sk,w,id)
+      textBoxStates[id].selectAll()
+    else: clearPickerFields()
+  if p.formatFocus: sk.outline(selector,Forest)
+  if select or (p.formatFocus and (w.buttonPressed[KeyEnter] or w.buttonPressed[KeyDown] or w.buttonPressed[KeySpace])):
+    p.menuOpen = true
+    p.menuIndex = p.format.ord
+    clearPickerFields()
+    sk.requestFrame()
+    return Picking
+  if sample: return SampleColor
+  if cancelClick or w.buttonPressed[KeyEscape]: return CancelColor
+  if applyClick or (p.invalid == {} and w.buttonPressed[KeyEnter]): return ApplyColor
   Picking

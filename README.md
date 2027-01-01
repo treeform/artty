@@ -38,7 +38,9 @@ Opening an image fills the bottom palette with up to 40 colors from its visible 
 
 Click a square in the single-row palette to paint with that color. A check marks the active color, and hovering shows its name or hue family and hex value. In a narrow window, use the arrows or scroll over the palette to reach more colors. **View → Use Standard Colors** brings back the 40 presets in the same hue and shade order. **View → Use Image Colors** restores the extracted swatches. New canvases and fully transparent images start with the standard palette.
 
-Click the **foreground swatch** at the left of the palette to open the color picker. Drag around the ring to rotate the hue, or scroll over it for smaller adjustments. Inside the square, move right for more saturation and up for more brightness. You can also type HSV, RGB, or a six-digit hex color. Compare **Current** and **New**, then press **Apply** or Enter to paint with the new color. **Cancel** or Esc keeps your original color.
+Click the **foreground swatch** at the left of the palette to open the color picker. Drag the **Hue** slider, then move across the square for saturation and up for brightness. The **Opacity** slider and percentage field set the foreground color’s alpha. Open **Format** for Hex, RGB, CSS, HSL, or HSB (HSV). CSS accepts hex, named colors, and RGB or HSL functions with optional alpha. Switching formats keeps the same color.
+
+The two swatches at the top show the current color on the left and your draft on the right. Use the eyedropper to sample a canvas pixel into the draft. **Apply** or Enter sets the foreground color. **Cancel** or Esc discards the draft.
 
 [See the color picker](docs/color-picker.png)
 

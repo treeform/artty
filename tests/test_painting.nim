@@ -2,12 +2,45 @@ import std/[options, os, tempfiles, unittest]
 import ../src/artty
 import ../src/artty/editor
 import ../src/artty/selectionoutline
+import ../src/artty/pickervalue
 from pixie import rect
 from vmath import `+`
 
 const
   red = rgbx(255,0,0,255)
   blue = rgbx(0,0,255,255)
+
+suite "Foreground color formats":
+  test "CSS alpha round-trips without losing the straight RGB channels":
+    var draft = readColor(red)
+    for a in 0..255:
+      check draft.edit(CssFormat,0,"rgb(19 127 229 / " & $(a.float / 255) & ")")
+      let css = draft.fieldValues(CssFormat)[0]
+      var copy = readColor(blue)
+      check copy.edit(CssFormat,0,css)
+      check copy.fieldValues(RgbFormat) == draft.fieldValues(RgbFormat)
+      check copy.alpha.int == a
+    check draft.edit(CssFormat,0,"#3690")
+    check draft.color == Clear
+    check draft.fieldValues(HexFormat)[0] == "#336699"
+    check draft.edit(HexFormat,3,"100%")
+    check draft.color == rgbx(51,102,153,255)
+
+  test "HSL and HSB keep hue through black and incomplete CSS stays in the field":
+    var draft = readColor(blue)
+    check draft.edit(HsbFormat,2,"0")
+    check draft.edit(HsbFormat,0,"120")
+    check draft.edit(HsbFormat,2,"100")
+    check draft.color == rgbx(0,255,0,255)
+    check draft.edit(HslFormat,2,"100")
+    check draft.edit(HslFormat,0,"240")
+    check draft.edit(HslFormat,2,"50")
+    check draft.color == blue
+    for invalid in ["", "#xyz", "rgba()", "rgb(1 2 3 / NaN)", "hsl(7, 80%, )"]:
+      check not draft.edit(CssFormat,0,invalid)
+      check draft.color == blue
+    check draft.edit(CssFormat,0,"hsl(180deg 100% 50% / 50%)")
+    check draft.color == rgbx(0,128,128,128)
 
 suite "Painting library":
   test "brush endpoints, width, and a connected diagonal":

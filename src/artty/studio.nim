@@ -10,7 +10,7 @@ type
     SelectAll, ResizeCanvas, CropSelection, ChooseHand, ZoomIn, ZoomOut, FitView,
     CutPixels, CopyPixels, PastePixels, PlaceSelection, CancelSelection, TransformSelection, TogglePalette
   AppMenu = enum NoMenu, FileMenu, EditMenu, ImageMenu, ViewMenu
-  Panel = enum Closed, CanvasSize, NewCanvasSize, InkColor, DiscardChanges, Error, BrushSettings
+  Panel = enum Closed, CanvasSize, NewCanvasSize, InkColor, SampleInk, DiscardChanges, Error, BrushSettings
   Studio* = ref object
     embedded, keyboard: bool
     e: Editor
@@ -34,6 +34,7 @@ type
     firstSwatch: int
     fields: array[2,string]
     picker: ColorPicker
+    appliedInk: Option[PickerValue]
     message, dropped: string
     menu: AppMenu
     menuIndex: int
@@ -427,9 +428,13 @@ proc paletteDock(s: Studio, layout: PaletteLayout, count: int, active: bool) =
     s.hint = "Edit foreground color  " & hex
     sk.cursor = Cursor(kind: PointerCursor)
     if sk.buttonPressed[MouseLeft]:
-      s.picker = newColorPicker(e.ink)
+      let initial = if s.appliedInk.isSome and s.appliedInk.get.color == e.ink:
+        s.appliedInk.get
+      else: readColor(e.ink)
+      s.picker = newColorPicker(initial,s.picker.format)
       s.panel = InkColor
       s.message = ""
+  if e.ink.a < 255: sk.checker(tile)
   sk.drawRect(tile.xy,tile.wh,e.ink)
   sk.outline(tile,if hover: Ink else: Muted)
   sk.drawImage("artty.edit-color", tile.xy+tile.wh-vec2(19),markColor(e.ink))
@@ -507,7 +512,7 @@ proc navigation(s: Studio, fit: float32, active: bool) =
   elif plus or (s.keyboard and (w.buttonPressed[KeyEqual] or w.buttonPressed[NumpadAdd])): s.zoomAt(ZoomStep, vec2(0))
   elif minus or (s.keyboard and (w.buttonPressed[KeyMinus] or w.buttonPressed[NumpadSubtract])): s.zoomAt(1/ZoomStep, vec2(0))
 
-proc board(s: Studio, active: bool, paletteTop: float32) =
+proc board(s: Studio, active, sampling: bool, paletteTop: float32) =
   let
     sk = s.sk
     w = s.window
@@ -565,6 +570,14 @@ proc board(s: Studio, active: bool, paletteTop: float32) =
              else: NoHandle
     raw = (sk.mousePos-origin)/scale
     point = clamp(raw,vec2(0.5),pixels-vec2(0.5))
+  if sampling:
+    s.hint = "Click a canvas pixel to sample · Esc to return"
+    if onSheet: sk.cursor = Cursor(kind: CrosshairCursor)
+    if w.buttonPressed[KeyEscape]: s.panel = InkColor
+    elif onSheet and sk.buttonPressed[MouseLeft]:
+      s.picker.sample(e.composite()[floor(point.x).int,floor(point.y).int])
+      s.panel = InkColor
+    if s.panel == InkColor: sk.requestFrame()
   if active:
     if panning: sk.cursor = Cursor(kind: ClosedHandCursor)
     elif inside and handDrag: sk.cursor = Cursor(kind: OpenHandCursor)
@@ -647,7 +660,7 @@ proc board(s: Studio, active: bool, paletteTop: float32) =
   sk.label(rect(sk.pos.x+messageX,foot,max(0'f,sk.size.x-NavWidth-messageX-10),Footer),msg,Muted,"Small")
 
 proc clearPanelFields(s: Studio) =
-  if s.panel == InkColor: clearPickerFields()
+  if s.panel in {InkColor,SampleInk}: clearPickerFields()
   for field in ["artty.value0", "artty.value1"]:
     if field in textBoxStates: textBoxStates.del(field)
 
@@ -707,8 +720,13 @@ proc dialog(s: Studio) =
   if s.panel == InkColor:
     case s.picker.drawColorPicker(s.sk,s.window,s.e.ink)
     of ApplyColor:
-      s.e.ink = s.picker.color
+      s.appliedInk = some(s.picker.value)
+      s.e.ink = s.picker.value.color
       s.closePanel()
+    of SampleColor:
+      clearPickerFields()
+      s.panel = SampleInk
+      s.sk.requestFrame()
     of CancelColor: s.closePanel()
     of Picking: discard
     return
@@ -790,8 +808,9 @@ proc drawContents(s: Studio, interactive, keyboard: bool) =
   let active = interactive and closed and s.panel == Closed and not menuCaptured and not s.sizing
   let paletteActive = active and s.e.gesture == Idle
   s.paletteDock(palette,count,paletteActive)
-  s.board(active and s.panel == Closed, sk.pos.y+palette.panel.y)
-  if not closed and interactive: s.dialog()
+  let sampling = s.panel == SampleInk
+  s.board(active and s.panel == Closed,interactive and sampling,sk.pos.y+palette.panel.y)
+  if not closed and interactive and not sampling: s.dialog()
 
 proc newStudio*(image: Image): Studio =
   ## Opens an in-memory image with copy-on-write edit history.
